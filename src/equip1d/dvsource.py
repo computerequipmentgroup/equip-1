@@ -18,6 +18,34 @@ STREAM_FORMAT_DV: StreamFormat = "dv"
 STREAM_FORMAT_HDV: StreamFormat = "hdv"
 STREAM_FORMAT_UNKNOWN: StreamFormat = "unknown"
 
+# MPEG-2 sequence header (ISO/IEC 13818-2 6.2.2.1), used once per HDV stream
+# to tell 50 Hz from 60 Hz. HDV1 is 1280x720, HDV2 1440x1080 (some encoders
+# code 1088 lines); frame_rate_code 3 = 25 and 6 = 50 frames/s.
+MPEG2_SEQUENCE_HEADER = b"\x00\x00\x01\xb3"
+HDV_FRAME_SIZES = frozenset({(1280, 720), (1440, 1080), (1440, 1088)})
+MPEG2_FRAME_RATE_CODES_50HZ = (3, 6)
+# A sequence header starts every GOP (about 0.5 s); ~2.5 s of 25 Mbit/s HDV.
+HDV_RATE_PROBE_BYTES = 8 * 1024 * 1024
+
+
+def mpeg2_frame_rate_code(data: bytes) -> int | None:
+    """frame_rate_code of the first HDV-sized MPEG-2 sequence header in ``data``.
+
+    Works on raw transport stream bytes: the header normally sits whole in the
+    first TS packet of a GOP. A header split across packets is skipped and the
+    next GOP's is used.
+    """
+
+    start = data.find(MPEG2_SEQUENCE_HEADER)
+    while 0 <= start <= len(data) - 8:
+        width = (data[start + 4] << 4) | (data[start + 5] >> 4)
+        height = ((data[start + 5] & 0x0F) << 8) | data[start + 6]
+        code = data[start + 7] & 0x0F
+        if (width, height) in HDV_FRAME_SIZES and 1 <= code <= 8:
+            return code
+        start = data.find(MPEG2_SEQUENCE_HEADER, start + 4)
+    return None
+
 
 class DvSubscription:
     """A single preview consumer of the shared DV/HDV stream.
@@ -144,10 +172,13 @@ class DvSource:
         self._latest_recording_datetime = None
         self._latest_timecode = None
         self._stream_format: StreamFormat = STREAM_FORMAT_UNKNOWN
-        # DSF bit of the first DV frame (True = 625/50), read once per stream
-        # at classification time for status answers such as the camera REC
-        # trigger's signal mode. Never touched on the per-chunk path.
+        # 50 Hz or not, for status answers such as the camera REC trigger's
+        # signal mode. DV: the DSF bit of the first frame, read once at
+        # classification. HDV: the MPEG-2 frame rate, looked for in at most
+        # HDV_RATE_PROBE_BYTES after classification with bytes.find only.
         self._dv_dsf_50: bool | None = None
+        self._hdv_fifty_hz: bool | None = None
+        self._hdv_rate_probe_left = 0
         self._format_probe = bytearray()
         # Sniff a small accumulated window before falling back to DV. This keeps
         # short first reads from permanently misclassifying native HDV/MPEG-TS as
@@ -180,10 +211,14 @@ class DvSource:
         return self._stream_format
 
     @property
-    def dv_is_50hz(self) -> bool | None:
-        if self._stream_format != STREAM_FORMAT_DV:
-            return None
-        return self._dv_dsf_50
+    def stream_is_50hz(self) -> bool | None:
+        """True for 625/50 DV or 25/50 fps HDV; None while not known."""
+
+        if self._stream_format == STREAM_FORMAT_DV:
+            return self._dv_dsf_50
+        if self._stream_format == STREAM_FORMAT_HDV:
+            return self._hdv_fifty_hz
+        return None
 
     @property
     def capture_extension(self) -> str:
@@ -387,9 +422,16 @@ class DvSource:
                 return b""
             chunk = bytes(self._format_probe)
             self._format_probe.clear()
+            self._dv_dsf_50 = None
+            self._hdv_fifty_hz = None
+            self._hdv_rate_probe_left = 0
             if self._stream_format == STREAM_FORMAT_DV and len(chunk) > 3:
                 self._dv_dsf_50 = bool(chunk[3] & 0x80)
+            elif self._stream_format == STREAM_FORMAT_HDV:
+                self._hdv_rate_probe_left = HDV_RATE_PROBE_BYTES
         if self._stream_format == STREAM_FORMAT_HDV:
+            if self._hdv_rate_probe_left > 0:
+                self._probe_hdv_frame_rate(chunk)
             return chunk
 
         chunk = self._normalize_dif_chunk(chunk)
@@ -400,6 +442,20 @@ class DvSource:
         if timecode is not None:
             self._latest_timecode = str(timecode)
         return chunk
+
+    def _probe_hdv_frame_rate(self, chunk: bytes) -> None:
+        # Reader thread: bounded, C-speed, and it never alters the chunk. Any
+        # surprise just ends the probe; the rate then stays unknown.
+        try:
+            code = mpeg2_frame_rate_code(chunk)
+        except Exception:
+            self._hdv_rate_probe_left = 0
+            return
+        if code is None:
+            self._hdv_rate_probe_left -= len(chunk)
+            return
+        self._hdv_fifty_hz = code in MPEG2_FRAME_RATE_CODES_50HZ
+        self._hdv_rate_probe_left = 0
 
     def _set_stream_format(self, stream_format: StreamFormat, loop: asyncio.AbstractEventLoop) -> None:
         if stream_format == STREAM_FORMAT_UNKNOWN or self._stream_format != STREAM_FORMAT_UNKNOWN:

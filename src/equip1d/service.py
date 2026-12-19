@@ -893,7 +893,7 @@ class Equip1Daemon:
             TargetStatus(
                 recording=recording_active,
                 can_record=mode not in {"mounting", "usb_transfer", "storage_full", "converting"},
-                signal_mode=signal_mode_for_stream(self.dv.stream_format, self.dv.dv_is_50hz),
+                signal_mode=signal_mode_for_stream(self.dv.stream_format, self.dv.stream_is_50hz),
                 stream_format=self.dv.stream_format,
             )
         )
