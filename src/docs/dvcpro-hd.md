@@ -27,7 +27,8 @@ There was also a bug that affected all DV: the HDV test (three `0x47` bytes 188 
 ### Isochronous packets (IEC 61883-1/-2, SMPTE 396M)
 
 - Each packet starts with a two-quadlet CIP header. DBS is `0x78` (120 quadlets, so one data block is 480 bytes) at every DV rate.
-- FN, the number of data blocks per packet, is 0, 1 or 2 for 25, 50 and 100 Mb/s. That gives 1, 2 or 4 blocks of 480 bytes, so packets are 488, 968 or 1928 bytes. Empty packets carry only the 8-byte CIP header.
+- FN is the IEC 61883-1 fraction number: how many data blocks one source packet is split into. DV-family streams send whole 480-byte source packets, so FN is expected to be 0 at every rate. The faster rates carry more data blocks per cycle instead: 1, 2 or 4 blocks of 480 bytes, so packets are 488, 968 or 1928 bytes. Empty packets carry only the 8-byte CIP header.
+- The block count therefore comes from the payload length divided by `DBS * 4`, never from FN. `dif.parse_cip()` and the libiec61883 patch both work that way, so a camera that sets FN differently still works.
 - FDF is `50/60 << 7 | STYPE << 2 | TR`. The CIP STYPE values are `0x00` (SD), `0x1D` (DVCPRO50) and `0x1C` (DVCPRO HD), so DVCPRO HD has FDF `0x70` (60 Hz) or `0xF0` (50 Hz). The AV/C OUTPUT SIGNAL MODE byte uses the same values.
 - Packets per frame are the same at every rate: 250 at 60 Hz, 300 at 50 Hz. The frame size therefore scales with the blocks per packet, which is why the patched receiver takes the channel count from the packet size.
 - 1928 bytes per cycle needs S200 or faster, because the S100 isochronous limit is 1024 bytes.
@@ -73,7 +74,7 @@ Buildroot applies both patches automatically (`000N-*.patch` in the package dire
 
 - **Classification** (`dvsource.py`, `dif.py`):
   - DIF streams are now checked before the MPEG-TS search. A frame start must show the full block order: header, 2 subcode, 3 VAUX, then an audio block, all with the same ID1.
-  - A multi-channel profile is accepted only when the channel-1 header sits exactly where the profile puts it, so a damaged STYPE byte in DV25 can never become DVCPRO HD.
+  - A multi-channel profile is accepted only when the next channel's header (sequence 0, channel + 1) sits exactly where the profile puts it, so a damaged STYPE byte in DV25 can never become DVCPRO HD. The same check (`dif.next_channel_present()`) is used by the classifier, the frame walker that sizes units for the scanners, the mid-stream profile tracker and the file sniffer in storage.
   - DVCPRO HD gets the stream format `dvcprohd`. DV25 and DVCPRO50 stay `dv`.
   - The TS search now checks up to 16 sync bytes per candidate.
   - The old fallback to DV still applies, but only after about 1.16 MB with neither a frame start nor a TS run.
@@ -84,15 +85,18 @@ Buildroot applies both patches automatically (`000N-*.patch` in the package dire
   - An `avi` setting records as `.mov` for DVCPRO50 and DVCPRO HD.
   - 1035i records only as `.dv`, because ffmpeg has no profile for it.
   - Raw `.dv` captures are unchanged.
-- **Mode changes:** the timecode scanner tracks the profile of every frame it walks. If 3 frames in a row show a different profile (for example the camera switches from 1080i to 720p), the source switches its profile and stream format. An ffmpeg-muxed recording then fails with a clear error, while a raw `.dv` recording keeps going.
-- **Metadata:** timecode and recording-date scanning reads each ffmpeg-sized unit and takes the packs from channel 0, or channel 2 for the second 720p half.
-- **Pipe:** the dvgrab pipe grows to at least 4 MiB once DVCPRO HD is detected. DVCPRO HD is about 14.4 MB/s.
+- **Mode changes:** the timecode scanner tracks the profile of every frame it walks. If 3 frames in a row show a different confirmed profile (for example the camera switches from 1080i to 720p), the source switches its profile and stream format. An ffmpeg-muxed recording then fails with a clear error, while a raw `.dv` recording keeps going. A frame whose multi-channel STYPE is not backed by the next channel's header counts as no evidence.
+- **Metadata:** timecode and recording-date scanning reads each ffmpeg-sized unit and takes the packs from channel 0, or channel 2 for the second 720p half. A unit is sized from its VS pack only once all three VAUX blocks are in the buffer, and from the DSF bit before that, so a short leftover can never make the parsers read past the buffer.
+- **Reader thread safety:** the normalizer and the scanners run inside `try/except` on the reader thread. If one ever raises, it is switched off for the rest of the stream with a warning, and the bytes go to the recording and preview unchanged.
+- **Pipe:** the dvgrab pipe grows to at least 4 MiB once DVCPRO HD is detected, either at classification or later by the frame walker (for a stream first taken as DV by the fallback). DVCPRO HD is about 14.4 MB/s.
 - **Storage:**
   - Free minutes, capture durations and MP4 progress use 216 MiB per minute times the DIF channel count.
-  - 720p MP4 export skips the field deinterlacer.
+  - The capture profile comes from the first DIF header of a raw `.dv`/`.dif`, or from the sample description tag of a MOV (`dv5n`/`dv5p`, `dvh5`/`dvh6`, `dvhp`/`dvhq`; equip1d forces these tags when it records).
+  - 720p MP4 export skips the field deinterlacer, for raw and MOV captures.
   - Thumbnails scale by display aspect.
-- **Preview:** MJPEG and the MKV/HDMI stream already use `-f dv` and work unchanged.
-- **Web UI:** the predicted capture name uses `.mov` for `dvcprohd` with `avi` selected.
+  - 1035i captures get no thumbnail and no MP4: auto conversion and "convert all" skip them with a log line, and an explicit conversion fails at once with "not supported for DVCPRO HD 1035i60".
+- **Preview:** MJPEG and the MKV/HDMI stream already use `-f dv` and work unchanged. For 1035i no ffmpeg is started and the stream ends empty.
+- **State and web UI:** `camera.dif_profile` (profile name) and `camera.capture_extension` (the extension a recording started now would get, from `_recording_extension`) are in the daemon state. The web UI's mock recorder uses `capture_extension` instead of re-deriving the container rules.
 
 No new INI keys were needed.
 
@@ -101,20 +105,23 @@ No new INI keys were needed.
 | What | How |
 | --- | --- |
 | Classification of all 8 DV25/DVCPRO50/HD profiles, mid-frame starts, split first reads, fake-HD STYPE, planted TS runs, 300 random 128 KiB reads | `src/tests/test_dvcprohd_detection.sh` |
+| Fake-HD STYPE in DV25 fed as 40 frames through `_prepare_chunk` stays `dv` with a MOV mux running; HD found after the DV fallback grows the pipe | same |
+| Every head length 0-1199 bytes (VS pack present, moved, missing) through the parsers and scanners without an exception; the 452-476 byte leftover case from review through `_prepare_chunk`; a raising scanner or normalizer is switched off and bytes pass through | same |
+| 1035i: no preview ffmpeg, no thumbnail, MP4 refused | same |
 | Normalizer byte-identical to the old loop at random chunk boundaries; ID1 never changed | same |
 | MOV command per profile, AVI refused, extension mapping, preview input format | same |
 | Timecode, date and profile tracking on synthetic HD frames; mode change fails a muxed recording | same |
-| Storage rates, file profile sniffing, MOV tag sniffing | same |
+| Storage rates, file profile sniffing (fake-HD DV25 stays DV25), MOV tag to profile | same |
 | CIP header parsing and the dvgrab mode line | same |
 | Patched libiec61883 `dv.c` reassembles DV25 (identical to unpatched), DVCPRO50 and DVCPRO HD frames from synthetic CIP packets with empty packets; lost packets give incomplete frames; a damaged block number does not overrun | `src/tests/test_libiec61883_dv_receive.sh` (needs the libiec61883 tarball, set `EQUIP1_LIBIEC61883_TARBALL`) |
-| ffmpeg-made 1080i60/1080i50/720p60/720p50 clips through `_prepare_chunk`, the real MOV command (codec tag, size, rate checked by ffprobe), MJPEG preview, 320x180 thumbnails and MP4 export; DVCPRO50 keeps `dv5n` | `src/tests/test_dvcprohd_ffmpeg.sh` (needs ffmpeg/ffprobe) |
+| ffmpeg-made 1080i60/1080i50/720p60/720p50 clips through `_prepare_chunk`, the real MOV command (codec tag, size, rate checked by ffprobe), MJPEG preview, 320x180 thumbnails and MP4 export from `.dv` and `.mov` (720p without a deinterlacer, 1080i with yadif); DVCPRO50 keeps `dv5n` | `src/tests/test_dvcprohd_ffmpeg.sh` (needs ffmpeg/ffprobe) |
 | dvgrab patch applies to dvgrab 3.5, and the changed files pass a syntax check against the real libraw1394/libavc1394 headers | manual check only; no unit test because of the libdv/C++ coupling |
 
 The reader-thread cost (classification, normalizer, scanners) measured on an Apple Silicon Mac is about 4 ms per second of 1080i60 and 6 ms per second of 720p60. The RK3528's Cortex-A53 is slower, so expect several times that.
 
 ## Needs a real camera
 
-- The real CIP values (DBS, FN, FDF, TR, the empty-packet pattern), and that the VT6315N on the Firehat receives 1928-byte packets at S400.
+- The real CIP values (DBS, FN, FDF, TR, the empty-packet pattern), and that the VT6315N on the Firehat receives 1928-byte packets at S400. FN is expected to be 0; nothing depends on it.
 - Whether the camera exposes an AV/C tape subunit. dvgrab's `discoverAVC()` insists on one, so a P2-only camera without it may fail with "no camera exists". No fallback has been added yet.
 - The OUTPUT SIGNAL MODE answer.
 - Real DIF bytes: the Arb nibbles, APT, whether the VS pack sits where ffmpeg reads it, the header byte 3, the audio channels, the 720p channel numbering and frame rate, and the timecode and date packs.
@@ -126,7 +133,7 @@ The reader-thread cost (classification, normalizer, scanners) measured on an App
 ## Hardware test plan
 
 1. Build the image with both patches. On the board, run `dvgrab -format raw - | head -c 5760000 > /data/probe.dif` and note the `AV/C output signal mode` line.
-2. Run `ffprobe /data/probe.dif` and check the profile, size and frame rate. With `firewire-ohci` debug enabled, check the packet sizes (1928) and that DBC steps by 4.
+2. Run `ffprobe /data/probe.dif` and check the profile, size and frame rate. With `firewire-ohci` debug enabled (or a bus analyser), check the packet sizes (1928) and that DBC steps by 4, and record the actual DBS, FN, QPC, SPH and FDF of the CIP header.
 3. Record 10 minutes per mode (1080i60, 1080i50, 720p60, 720p50) to MOV and to DV. Count dvgrab "frame dropped" and "damaged frame" lines in `/var/log/equip1/dvsource-debug.log`, and watch the recording-queue depth.
 4. Repeat with DV25 and DVCPRO50 sources to check for regressions.
 5. Check the MOV tags with `ffprobe`, and open the files in Final Cut Pro, Premiere and Resolve.
