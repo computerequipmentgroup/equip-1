@@ -14,7 +14,7 @@ from . import perf
 from .camera import FireWireCameraDetector
 from .deck import DeckCommand, DeckControlError, DvcontDeckController
 from .dvmetadata import stamp_file_from_dv_recording_date
-from .dvsource import DvSource, STREAM_FORMAT_UNKNOWN
+from .dvsource import DvSource, STREAM_FORMAT_DVCPROHD, STREAM_FORMAT_HDV, STREAM_FORMAT_UNKNOWN
 from .events import EventBus
 from .logging import debug_enabled, log
 from .models import (
@@ -420,9 +420,17 @@ class Equip1Daemon:
         )
 
     def _recording_extension(self) -> str:
-        if self.dv.stream_format == "hdv":
+        if self.dv.stream_format == STREAM_FORMAT_HDV:
             return ".m2t"
-        return f".{normalize_recording_format(self.recording_format)}"
+        extension = f".{normalize_recording_format(self.recording_format)}"
+        if self.dv.stream_format == STREAM_FORMAT_DVCPROHD:
+            profile = self.dv.dif_profile
+            if profile is not None and not profile.ffmpeg_supported:
+                return ".dv"  # ffmpeg cannot mux it (1035i): keep the raw DIF
+            if extension == ".avi":
+                # AVI has no DVCPRO HD codec tag; MOV keeps the same stream copy.
+                return ".mov"
+        return extension
 
     async def _wait_for_dv_recording_datetime(self, timeout: float = 1.5) -> datetime | None:
         deadline = time.monotonic() + timeout

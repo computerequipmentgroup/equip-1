@@ -66,8 +66,16 @@ const normalizeAutoMp4Mode = (value: any, fallback = 'off') => {
   return ['off', 'foreground', 'background'].includes(clean) ? clean : 'off'
 }
 
+// Mirrors equip1d's _recording_extension: HDV is always .m2t, and DVCPRO HD
+// records AVI selections as MOV (AVI has no DVCPRO HD codec tag).
+const captureExtension = (streamFormat: string, recordingFormat: string) => {
+  if (streamFormat === 'hdv') return 'm2t'
+  const extension = normalizeRecordingFormat(recordingFormat)
+  return streamFormat === 'dvcprohd' && extension === 'avi' ? 'mov' : extension
+}
+
 const formatCaptureName = (date = new Date(), naming: Record<string, any> = defaultCaptureNaming, streamFormat = 'dv', recordingFormat = defaultRecordingFormat) =>
-  `${renderCaptureStem(naming, date)}.${streamFormat === 'hdv' ? 'm2t' : normalizeRecordingFormat(recordingFormat)}`
+  `${renderCaptureStem(naming, date)}.${captureExtension(streamFormat, recordingFormat)}`
 
 const mockCaptureRows = (): CaptureEntry[] => {
   const now = Date.now() / 1000
