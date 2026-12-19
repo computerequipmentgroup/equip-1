@@ -33,7 +33,7 @@ from .network import get_network_state
 from .preview import MjpegPreview
 from .power import PiSugarPowerMonitor
 from .recorder import RecordingTracker
-from .storage import NNEDI_WEIGHTS_DEFAULT, StorageManager
+from .storage import NNEDI_WEIGHTS_DEFAULT, StorageManager, dif_bytes_per_minute
 from .settings import (
     CAPTURE_FILENAME_PREFIX_DEFAULT,
     CAPTURE_FILENAME_TEMPLATE_DEFAULT,
@@ -327,6 +327,7 @@ class Equip1Daemon:
             probe = self.camera.probe()
             if not probe.connected:
                 raise CommandError("No DV/HDV camera detected")
+            self._sync_recording_rate()
             if not self.storage.has_recording_space(minimum_minutes=1):
                 self.error = ErrorState(message="Storage full", detail="Less than one minute of capture space remains")
                 raise CommandError("Storage full")
@@ -418,6 +419,11 @@ class Equip1Daemon:
             self.capture_naming_template,
             recorded_at,
         )
+
+    def _sync_recording_rate(self) -> None:
+        # Free-minutes estimates follow the live DIF profile: DVCPRO HD fills a
+        # card four times faster than DV25.
+        self.storage.recording_bytes_per_minute = dif_bytes_per_minute(self.dv.dif_profile)
 
     def _recording_extension(self) -> str:
         if self.dv.stream_format == STREAM_FORMAT_HDV:
@@ -1301,6 +1307,7 @@ class Equip1Daemon:
             if now - cached_at <= self._storage_snapshot_ttl:
                 return snapshot
         started = time.perf_counter()
+        self._sync_recording_rate()
         snapshot = self.storage.snapshot()
         perf.log_elapsed("storage.snapshot", started)
         self._storage_snapshot_cache = (now, snapshot)
