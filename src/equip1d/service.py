@@ -429,13 +429,13 @@ class Equip1Daemon:
         if self.dv.stream_format == STREAM_FORMAT_HDV:
             return ".m2t"
         extension = f".{normalize_recording_format(self.recording_format)}"
-        if self.dv.stream_format == STREAM_FORMAT_DVCPROHD:
-            profile = self.dv.dif_profile
-            if profile is not None and not profile.ffmpeg_supported:
-                return ".dv"  # ffmpeg cannot mux it (1035i): keep the raw DIF
-            if extension == ".avi":
-                # AVI has no DVCPRO HD codec tag; MOV keeps the same stream copy.
-                return ".mov"
+        profile = self.dv.dif_profile
+        if profile is not None and not profile.ffmpeg_supported:
+            return ".dv"  # ffmpeg cannot mux it (1035i): keep the raw DIF
+        if extension == ".avi" and profile is not None and profile.channels > 1:
+            # ffmpeg tags DVCPRO50/HD in AVI as DV25 'dvsd'; MOV keeps the same
+            # stream copy with the right tag.
+            return ".mov"
         return extension
 
     async def _wait_for_dv_recording_datetime(self, timeout: float = 1.5) -> datetime | None:

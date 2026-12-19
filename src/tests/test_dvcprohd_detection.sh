@@ -183,8 +183,20 @@ except RuntimeError as exc:
 else:
     raise AssertionError("1035i must be refused for MOV")
 
-# DV25 / DVCPRO50 keep the old command exactly (ffmpeg's own tag is right).
-for profile in (dif.DV25_525, dif.DVCPRO50_625, None):
+# DVCPRO50 in AVI would get the DV25 'dvsd' tag as well.
+source = DvSource()
+source._stream_format = STREAM_FORMAT_DV
+source._dif_profile = dif.DVCPRO50_625
+try:
+    source._recording_mux_command(Path("a.avi"), "ffmpeg")
+except RuntimeError:
+    pass
+else:
+    raise AssertionError("AVI must be refused for DVCPRO50")
+assert "-strict" not in source._recording_mux_command(Path("a.mov"), "ffmpeg")
+
+# DV25 keeps the old command exactly (ffmpeg's own tag is right).
+for profile in (dif.DV25_525, dif.DV25_625, None):
     source = DvSource()
     source._stream_format = STREAM_FORMAT_DV
     source._dif_profile = profile
@@ -201,6 +213,8 @@ def extension(stream_format, recording_format, profile=None):
 
 assert extension(STREAM_FORMAT_HDV, "mov") == ".m2t"
 assert extension(STREAM_FORMAT_DV, "avi") == ".avi"
+assert extension(STREAM_FORMAT_DV, "avi", dif.DV25_625) == ".avi"
+assert extension(STREAM_FORMAT_DV, "avi", dif.DVCPRO50_525) == ".mov"
 assert extension(STREAM_FORMAT_DVCPROHD, "avi", dif.DVCPROHD_1080I60) == ".mov"
 assert extension(STREAM_FORMAT_DVCPROHD, "mov", dif.DVCPROHD_720P50) == ".mov"
 assert extension(STREAM_FORMAT_DVCPROHD, "dv", dif.DVCPROHD_1080I50) == ".dv"

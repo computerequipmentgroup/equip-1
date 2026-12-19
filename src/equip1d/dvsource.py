@@ -645,13 +645,13 @@ class DvSource:
             "copy",
         ]
         profile = self._dif_profile
+        if profile is not None and profile.channels > 1 and suffix != ".mov":
+            # ffmpeg writes the DV25 'dvsd' tag for DVCPRO50 and DVCPRO HD in
+            # AVI, which editors then misread; MOV is the only container offered.
+            raise RuntimeError(f"{suffix} recording is not available for {profile.label}; use MOV or DV")
         if profile is not None and profile.hd:
             if not profile.ffmpeg_supported or profile.mov_tag is None:
                 raise RuntimeError(f"{profile.label} can only be recorded as raw .dv")
-            if suffix != ".mov":
-                # ffmpeg writes a DV25 'dvsd' tag for DVCPRO HD in AVI, which
-                # editors then misread; MOV is the only container offered.
-                raise RuntimeError(f"{suffix} recording is not available for {profile.label}; use MOV or DV")
             # movenc derives DVCPRO HD tags from the time base and picks the
             # 60 Hz tags (dvh6/dvhp) for 50 Hz material; a forced -tag:v is
             # only honoured below normal strictness.
