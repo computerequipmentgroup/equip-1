@@ -16,6 +16,7 @@ On the appliance image, `S60equip1d` runs the same module from `/opt/equip1`.
 - `src/equip1d/power.py` — optional PiSugar power-manager socket reader for battery status.
 - `src/equip1d/models.py` — dataclass state model returned by `/api/state`.
 - `src/equip1d/camera.py` and `deck.py` — FireWire camera detection and on-demand AV/C deck commands.
+- `src/equip1d/camera_trigger.py`, `avc.py` and `fwcdev.py` — optional camera REC trigger: Equip-1 as an AV/C tape recorder target (see [Camera REC trigger](camera-rec-trigger.md)).
 - `src/equip1d/settings.py` — shared INI settings loader/saver.
 
 ## Daemon modes
@@ -58,6 +59,8 @@ On the appliance image, `S60equip1d` runs the same module from `/opt/equip1`.
 | `POST` | `/api/settings/hdmi-preview` | Persist HDMI preview enabled/disabled for the preview watcher |
 | `POST` | `/api/settings/oled-rotation` | Persist built-in OLED 180-degree rotation (`rotate_180` or `enabled`) |
 | `POST` | `/api/settings/lights` | Set LED enabled/disabled state |
+| `POST` | `/api/settings/camera-rec-trigger` | Enable/disable the camera REC trigger (`enabled`); 409 while recording |
+| `GET` | `/api/camera-rec-trigger/frames` | Last AV/C frames exchanged with the camera, for bring-up |
 | `POST` | `/api/commands/start-recording` | Start recording to `/data/captures` |
 | `POST` | `/api/commands/stop-recording` | Stop recording and schedule thumbnails |
 | `POST` | `/api/commands/rescan-camera` | Publish a fresh state snapshot |

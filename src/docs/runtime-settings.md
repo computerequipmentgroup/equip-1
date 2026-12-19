@@ -26,6 +26,7 @@ The default file is stored in the Buildroot overlay at `src/buildroot/overlay/et
 | `data_mount_options` | `EQUIP1_DATA_MOUNT_OPTS` | Mount options, normally `noatime` |
 | `auto_storage_switch` | `EQUIP1_AUTO_STORAGE_SWITCH` | Enable idle USB/SD automatic switching |
 | `auto_storage_cooldown_seconds` | `EQUIP1_AUTO_STORAGE_COOLDOWN_SECONDS` | Minimum spacing between auto-switch attempts |
+| `camera_rec_trigger` | `EQUIP1_CAMERA_REC_TRIGGER` | Start/stop recording from the camera's REC button (Canon DV Control and similar): Equip-1 answers as an AV/C tape recorder. Default `false` until tested on a real camera; can only change while not recording. See [Camera REC trigger](camera-rec-trigger.md) |
 | `normalize_dif_headers` | `EQUIP1_DV_NORMALIZE_DIF` | Enable DV DIF header normalization |
 | `recording_format` | `EQUIP1_RECORDING_FORMAT` | Full-quality DV recording container: `mov`, `dv`, or `avi`; default `mov` |
 | `auto_convert_mp4` | `EQUIP1_AUTO_CONVERT_MP4` | Legacy boolean for completed-capture sidecar `.mp4` conversion; `true` maps to the default `background` mode when no explicit mode is set; default `true` |
