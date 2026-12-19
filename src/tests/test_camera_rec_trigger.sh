@@ -1,0 +1,647 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+fail() { echo "FAIL: $*" >&2; exit 1; }
+
+root="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"
+cd "$root"
+
+# 1. AV/C responder: every command the design table covers, bytes in -> bytes out.
+PYTHONPATH=src python3 - <<'PY' || fail "AV/C tape recorder responder must answer the command table"
+from equip1d import avc
+
+CAMERA = 0xFFC1
+LOCAL = 0xFFC0
+IDLE = avc.TargetStatus(company_id=0x00D04B)
+REC = avc.TargetStatus(recording=True, company_id=0x00D04B)
+
+
+def run(target, frame, status=IDLE, now=0.0, source=CAMERA, broadcast=False):
+    reply = target.handle(bytes.fromhex(frame), status=status, now=now, source_node=source, local_node=LOCAL, broadcast=broadcast)
+    return (avc.format_frame(reply.response) if reply.response is not None else None), reply.action
+
+
+t = avc.TapeRecorderTarget()
+# Unit-level discovery.
+assert run(t, "01 FF 30 FF FF FF FF FF") == ("0C FF 30 07 20 00 D0 4B", None)
+assert run(t, "01 FF 31 07 FF FF FF FF") == ("0C FF 31 07 20 FF FF FF", None)
+assert run(t, "01 FF 31 17 FF FF FF FF") == ("08 FF 31 17 FF FF FF FF", None)
+assert run(t, "01 FF B2 7F") == ("0C FF B2 70", None)
+assert run(t, "00 FF B2 70") == ("09 FF B2 70", None)
+assert run(t, "00 FF B2 60") == ("0A FF B2 60", None)
+assert run(t, "01 FF 02 00 FF FF FF FF") == ("0C FF 02 00 00 00 00 00", None)
+assert run(t, "01 FF 19 00 FF FF FF FF") == ("0C FF 19 00 80 00 00 00", None)
+assert run(t, "01 FF 19 00 FF FF FF FF", avc.TargetStatus(signal_mode=avc.SIGNAL_MODE_SD625_50)) == ("0C FF 19 00 80 80 00 00", None)
+assert run(t, "01 FF 19 00 FF FF FF FF", avc.TargetStatus(signal_mode=avc.SIGNAL_MODE_HDV_60)) == ("0C FF 19 00 A0 00 00 00", None)
+assert run(t, "00 FF 00 00 00 85 00 00")[0].startswith("08 "), "vendor-dependent must be NOT IMPLEMENTED"
+
+# Transport state polls are truthful.
+assert run(t, "01 20 D0 7F") == ("0C 20 C4 60", None)
+assert run(t, "01 20 D0 7F", REC) == ("0C 20 C2 75", None)
+
+# RECORD: answered ACCEPTED with a record action; the commanded state is
+# reported while the daemon catches up, then the daemon's truth wins.
+t = avc.TapeRecorderTarget()
+assert run(t, "00 20 C2 75", now=10.0) == ("09 20 C2 75", "record")
+assert run(t, "01 20 D0 7F", now=10.5) == ("0C 20 C2 75", None)
+assert run(t, "00 20 C2 75", now=10.6) == ("09 20 C2 75", None), "already recording must be ACCEPTED without a second start"
+assert run(t, "01 20 D0 7F", REC, now=11.0) == ("0C 20 C2 75", None)
+# REC again on a Canon = record pause: stop, and report record pause.
+assert run(t, "00 20 C2 7D", REC, now=20.0) == ("09 20 C2 7D", "stop")
+assert run(t, "01 20 D0 7F", REC, now=20.2) == ("0C 20 C2 7D", None)
+assert run(t, "01 20 D0 7F", IDLE, now=21.0) == ("0C 20 C2 7D", None)
+assert run(t, "00 20 C2 7D", IDLE, now=22.0) == ("09 20 C2 7D", None), "pause while idle is ACCEPTED without action"
+# WIND STOP also stops and the idle state becomes "stopped".
+assert run(t, "00 20 C4 60", IDLE, now=23.0) == ("09 20 C4 60", None)
+assert run(t, "01 20 D0 7F", IDLE, now=23.1) == ("0C 20 C4 60", None)
+assert run(t, "00 20 C4 60", REC, now=24.0) == ("09 20 C4 60", "stop")
+assert run(t, "00 20 C4 65", IDLE, now=30.0) == ("0A 20 C4 65", None)
+assert run(t, "00 20 C4 45", IDLE, now=30.0) == ("0A 20 C4 45", None)
+
+# A REC the daemon never honours is reported for the grace window only.
+t = avc.TapeRecorderTarget()
+assert run(t, "00 20 C2 75", now=0.0)[1] == "record"
+assert run(t, "01 20 D0 7F", now=2.9)[0] == "0C 20 C2 75"
+assert run(t, "01 20 D0 7F", now=3.1)[0] == "0C 20 C4 60"
+assert run(t, "00 20 C2 75", now=4.0)[1] == "record"
+t.intent_failed()
+assert run(t, "01 20 D0 7F", now=4.1)[0] == "0C 20 C4 60", "a failed start must be reported as stopped at once"
+
+# Not ready (storage full, USB mode...): REJECTED, no action.
+assert run(avc.TapeRecorderTarget(), "00 20 C2 75", avc.TargetStatus(can_record=False)) == ("0A 20 C2 75", None)
+
+# HDV streams use the same REC/STOP path.
+hdv = avc.TargetStatus(stream_format="hdv", signal_mode=avc.signal_mode_for_stream("hdv", None))
+t = avc.TapeRecorderTarget()
+assert run(t, "00 20 C2 75", hdv) == ("09 20 C2 75", "record")
+assert run(t, "01 20 79 FF", hdv) == ("0C 20 79 10", None)
+assert avc.signal_mode_for_stream("hdv", True) == 0x90
+assert avc.signal_mode_for_stream("dv", True) == 0x80
+assert avc.signal_mode_for_stream("dv", False) == 0x00
+assert avc.signal_mode_for_stream("unknown", None) == 0x00
+
+# Input signal mode: status echoes the live stream until the camera sets one.
+t = avc.TapeRecorderTarget()
+assert run(t, "01 20 79 FF") == ("0C 20 79 00", None)
+assert run(t, "00 20 79 9A") == ("09 20 79 9A", None)
+assert run(t, "01 20 79 FF") == ("0C 20 79 9A", None)
+assert run(t, "01 20 78 FF") == ("0C 20 78 9A", None)
+
+# Things a tapeless recorder does not do.
+for frame in ("00 20 C3 75", "00 20 C1 60", "00 20 C2 31", "00 20 C2 40", "00 20 00 00 00 85"):
+    response, action = run(t, frame)
+    assert response.startswith("08 "), (frame, response)
+    assert action is None
+
+# Inquiries never act.
+t = avc.TapeRecorderTarget()
+assert run(t, "04 20 C2 75") == ("0C 20 C2 75", None)
+assert run(t, "02 20 C2 75") == ("0C 20 C2 75", None)
+assert run(t, "02 20 C4 60") == ("0C 20 C4 60", None)
+assert run(t, "04 20 C3 75") == ("08 20 C3 75", None)
+assert run(t, "02 20 C2 31") == ("08 20 C2 31", None)
+assert run(t, "04 FF 30 FF FF FF FF FF")[0].startswith("0C ")
+assert run(t, "01 20 D0 7F") == ("0C 20 C4 60", None), "inquiry must not change transport state"
+
+# Frames that get no response at all.
+assert run(t, "05 20 D0 7F") == (None, None), "reserved ctype"
+assert run(t, "09 20 D0 7F") == (None, None), "a response code in the command register"
+assert run(t, "11 20 D0 7F") == (None, None), "CTS != 0 is not AV/C"
+assert run(t, "01 20") == (None, None), "short frame"
+assert run(t, "01 38 D0 7F") == ("08 38 D0 7F", None), "unknown subunit"
+assert run(t, "01 38 D0 7F", broadcast=True) == (None, None), "broadcast NOT IMPLEMENTED is silent"
+assert run(t, "01 FF 30 FF FF FF FF FF", broadcast=True)[0].startswith("0C "), "broadcast UNIT INFO still answered"
+
+# Our own process (dvgrab/dvcont discovery) must not see a tape recorder.
+assert run(t, "01 FF 31 07 FF FF FF FF", source=LOCAL) == ("08 FF 31 07 FF FF FF FF", None)
+assert run(t, "00 20 C2 75", source=LOCAL) == ("08 20 C2 75", None)
+allow = avc.TapeRecorderTarget(allow_local=True)
+assert run(allow, "01 FF 31 07 FF FF FF FF", source=LOCAL) == ("0C FF 31 07 20 FF FF FF", None)
+
+# NOTIFY TRANSPORT STATE: INTERIM now, one CHANGED on the next change.
+t = avc.TapeRecorderTarget()
+assert run(t, "03 20 D0 7F") == ("0F 20 C4 60", None)
+assert t.poll_notifications(IDLE, 1.0) == []
+changed = t.poll_notifications(REC, 2.0)
+assert [(node, avc.format_frame(data)) for node, data in changed] == [(CAMERA, "0D 20 C2 75")], changed
+assert t.poll_notifications(IDLE, 3.0) == [], "a notification fires once"
+assert run(t, "03 20 D0 7F", REC)[0] == "0F 20 C2 75"
+t.bus_reset()
+assert t.poll_notifications(IDLE, 4.0) == [], "bus reset drops notifications"
+assert run(t, "03 20 C2 75")[0].startswith("08 "), "NOTIFY of RECORD is not implemented"
+PY
+
+# 2. libavc1394 compatibility: decode our answers the way dvgrab/dvcont do.
+PYTHONPATH=src python3 - <<'PY' || fail "AV/C answers must decode like libavc1394 expects"
+from equip1d import avc
+
+AVC1394_SUBUNIT_TYPE_VCR = 4
+
+
+def subunit_info_table(target, source):
+    table = []
+    for page in range(8):
+        request = bytes((0x01, 0xFF, 0x31, (page << 4) | 0x07, 0xFF, 0xFF, 0xFF, 0xFF))
+        reply = target.handle(request, status=avc.TargetStatus(), now=0.0, source_node=source, local_node=0xFFC0)
+        assert reply.response is not None and len(reply.response) == 8
+        table.append(int.from_bytes(reply.response[4:8], "big"))  # avc1394_subunit_info: response[1]
+    return table
+
+
+def avc1394_check_subunit_type(table, subunit_type):
+    for quadlet in table:
+        for j in range(3, -1, -1):
+            entry = (quadlet >> (j * 8)) & 0xFF
+            if entry == 0xFF:
+                continue
+            if entry >> 3 == subunit_type:
+                return 1
+    return 0
+
+
+def avc1394_vcr_decode_status(response):
+    resp2 = response & 0x0000FF00
+    resp3 = response & 0x000000FF
+    if response == 0:
+        return "OK"
+    if resp2 == 0xC200:
+        return "Recording Paused" if resp3 == 0x7D else "Recording"
+    if resp2 == 0xC400:
+        return "Winding stopped" if resp3 == 0x60 else "Winding"
+    return "Unknown"
+
+
+def status_word(target, status):
+    reply = target.handle(bytes.fromhex("01 20 D0 7F"), status=status, now=100.0, source_node=0xFFC1, local_node=0xFFC0)
+    return int.from_bytes(reply.response[:4], "big")
+
+
+target = avc.TapeRecorderTarget()
+assert avc1394_check_subunit_type(subunit_info_table(target, 0xFFC1), AVC1394_SUBUNIT_TYPE_VCR) == 1, "camera must see a VCR"
+assert avc1394_check_subunit_type(subunit_info_table(target, 0xFFC0), AVC1394_SUBUNIT_TYPE_VCR) == 0, "dvgrab must skip the local node"
+assert avc1394_vcr_decode_status(status_word(target, avc.TargetStatus(recording=True))) == "Recording"
+assert avc1394_vcr_decode_status(status_word(target, avc.TargetStatus())) == "Winding stopped"
+target.handle(bytes.fromhex("00 20 C2 7D"), status=avc.TargetStatus(), now=100.0, source_node=0xFFC1, local_node=0xFFC0)
+assert avc1394_vcr_decode_status(status_word(target, avc.TargetStatus())) == "Recording Paused"
+PY
+
+# 3. firewire-cdev ABI: ioctl numbers, struct sizes, events, ioctl plumbing.
+PYTHONPATH=src python3 - <<'PY' || fail "firewire-cdev ABI encoding must match include/uapi/linux/firewire-cdev.h"
+import ctypes
+import struct
+
+from equip1d import fwcdev
+
+assert fwcdev.FW_CDEV_IOC_GET_INFO == 0xC0282300
+assert fwcdev.FW_CDEV_IOC_SEND_REQUEST == 0x40282301
+assert fwcdev.FW_CDEV_IOC_ALLOCATE == 0xC0202302
+assert fwcdev.FW_CDEV_IOC_DEALLOCATE == 0x40042303
+assert fwcdev.FW_CDEV_IOC_SEND_RESPONSE == 0x40182304
+assert fwcdev.FW_CDEV_IOC_ADD_DESCRIPTOR == 0xC0182306
+assert fwcdev.FW_CDEV_IOC_REMOVE_DESCRIPTOR == 0x40042307
+sizes = {
+    "GET_INFO": 40, "SEND_REQUEST": 40, "ALLOCATE": 32, "SEND_RESPONSE": 24, "ADD_DESCRIPTOR": 24,
+    "EVENT_REQUEST2_STRUCT": 48, "EVENT_BUS_RESET_STRUCT": 36, "EVENT_RESPONSE_STRUCT": 20,
+}
+for name, size in sizes.items():
+    assert getattr(fwcdev, name).size == size, (name, getattr(fwcdev, name).size)
+assert fwcdev.FCP_COMMAND_OFFSET == 0xFFFFF0000B00
+assert fwcdev.FCP_RESPONSE_OFFSET == 0xFFFFF0000D00
+assert fwcdev.write_tcode(4) == fwcdev.TCODE_WRITE_QUADLET_REQUEST
+assert fwcdev.write_tcode(8) == fwcdev.TCODE_WRITE_BLOCK_REQUEST
+
+payload = bytes.fromhex("0020D07F")
+blob = struct.pack("=QIIQIIIIII", 0xABC, 6, 0, fwcdev.FCP_COMMAND_OFFSET, 0xFFC1, 0xFFC0, 0, 7, 42, len(payload)) + payload
+event = fwcdev.parse_event(blob)
+assert isinstance(event, fwcdev.RequestEvent)
+assert (event.closure, event.tcode, event.offset, event.source_node_id, event.destination_node_id, event.generation, event.handle) == (
+    0xABC, 0, fwcdev.FCP_COMMAND_OFFSET, 0xFFC1, 0xFFC0, 7, 42)
+assert event.data == payload, "FCP payload stays in wire byte order"
+
+reset = struct.pack("=QIIIIIII", 0, 0, 0xFFC1, 0xFFC0, 0xFFC0, 0xFFC0, 0xFFC0, 9)
+for padded in (reset, reset + b"\0" * 4):
+    event = fwcdev.parse_event(padded)
+    assert isinstance(event, fwcdev.BusResetEvent)
+    assert (event.node_id, event.local_node_id, event.generation) == (0xFFC1, 0xFFC0, 9)
+
+response = fwcdev.parse_event(struct.pack("=QIII", 5, 1, fwcdev.RCODE_GENERATION, 0))
+assert isinstance(response, fwcdev.ResponseEvent) and response.rcode == 0x13
+assert isinstance(fwcdev.parse_event(struct.pack("=QI", 0, 3) + b"\0" * 12), fwcdev.UnknownEvent)
+
+# Drive FwCdevDevice against a fake ioctl that behaves like the kernel:
+# it reads our pointers and writes results back through them.
+calls = []
+
+
+def fake_ioctl(fd, request, arg, mutate=False):
+    calls.append((request, bytes(arg)))
+    if request == fwcdev.FW_CDEV_IOC_GET_INFO:
+        version, rom_length, rom, bus_reset, closure, card = fwcdev.GET_INFO.unpack(bytes(arg))
+        assert version == 4 and bus_reset != 0
+        info = struct.pack("=QIIIIIII", closure, 0, 0xFFC0, 0xFFC0, 0xFFC0, 0xFFC0, 0xFFC0, 3)
+        ctypes.memmove(bus_reset, info, len(info))
+        arg[:] = fwcdev.GET_INFO.pack(5, 0, rom, bus_reset, closure, 0)
+    elif request == fwcdev.FW_CDEV_IOC_ALLOCATE:
+        offset, closure, length, handle, region_end = fwcdev.ALLOCATE.unpack(bytes(arg))
+        assert (offset, length, region_end) == (0xFFFFF0000B00, 0x200, 0xFFFFF0000D00)
+        arg[:] = fwcdev.ALLOCATE.pack(offset, closure, length, 77, region_end)
+    elif request == fwcdev.FW_CDEV_IOC_ADD_DESCRIPTOR:
+        immediate, key, data, length, handle = fwcdev.ADD_DESCRIPTOR.unpack(bytes(arg))
+        assert (immediate, key, length) == (0, 0xD1000000, 3)
+        assert list(struct.unpack("=3I", ctypes.string_at(data, 12))) == [0x00020000, 0x1200A02D, 0x13010001]
+        arg[:] = fwcdev.ADD_DESCRIPTOR.pack(immediate, key, data, length, 88)
+    elif request == fwcdev.FW_CDEV_IOC_SEND_REQUEST:
+        tcode, length, offset, closure, data, generation = fwcdev.SEND_REQUEST.unpack(bytes(arg))
+        calls[-1] = ("send", tcode, length, offset, ctypes.string_at(data, length), generation)
+    elif request == fwcdev.FW_CDEV_IOC_SEND_RESPONSE:
+        rcode, length, data, handle = fwcdev.SEND_RESPONSE.unpack(bytes(arg))
+        calls[-1] = ("release", rcode, length, handle)
+    return 0
+
+
+fwcdev.fcntl.ioctl = fake_ioctl
+device = fwcdev.FwCdevDevice("/dev/fw0", fd=-1)
+device.get_info()
+assert device.is_local and device.generation == 3
+assert device.allocate_fcp_command() == 77
+assert device.add_descriptor(fwcdev.avc_unit_directory()) == 88
+device.send_write(fwcdev.FCP_RESPONSE_OFFSET, bytes.fromhex("0C20C460"), 3)
+assert calls[-1] == ("send", 0, 4, 0xFFFFF0000D00, bytes.fromhex("0C20C460"), 3), calls[-1]
+device.send_write(fwcdev.FCP_RESPONSE_OFFSET, bytes.fromhex("0CFF3107 20FFFFFF"), 3)
+assert calls[-1][:3] == ("send", 1, 8), calls[-1]
+device.release_request(42)
+assert calls[-1] == ("release", 0, 0, 42)
+PY
+
+# 4. Config ROM: emulate the kernel's generate_config_rom with our descriptor
+#    and parse it back the way librom1394 does.
+PYTHONPATH=src python3 - <<'PY' || fail "config ROM unit directory must advertise an AV/C unit"
+import struct
+
+from equip1d import fwcdev
+
+descriptor = fwcdev.avc_unit_directory()
+# fw_core_add_descriptor: block lengths must add up to the descriptor length.
+i = 0
+while i < len(descriptor):
+    i += (descriptor[i] >> 16) + 1
+assert i == len(descriptor)
+assert fwcdev.block_with_crc(descriptor)[0] == 0x0002DD9E, hex(fwcdev.block_with_crc(descriptor)[0])
+# CRC-16/ITU-T reference value ("123456789" -> 0x31C3).
+assert fwcdev.crc16_itu_t(b"123456789") == 0x31C3
+
+guid = 0x0011063300AABBCC
+rom = [0] * 7
+rom[0] = (4 << 24) | (4 << 16)
+rom[1] = 0x31333934
+rom[2] = 0xF000A002
+rom[3] = guid >> 32
+rom[4] = guid & 0xFFFFFFFF
+rom[6] = 0x0C0083C0
+i, j = 7, 7 + 1
+rom.append(fwcdev.KEY_UNIT_DIRECTORY | (j - i))
+i += 1
+rom[5] = (i - 5 - 1) << 16
+rom.extend(descriptor)
+k = 0
+while k < len(rom):
+    length = (rom[k] >> 16) & 0xFF
+    rom[k : k + 1 + length] = fwcdev.block_with_crc(rom[k : k + 1 + length])
+    k += length + 1
+assert len(rom) <= 256
+
+wire = b"".join(struct.pack(">I", q) for q in rom)
+quad = lambda n: struct.unpack_from(">I", wire, n * 4)[0]
+root = 5
+root_length = quad(root) >> 16
+unit = None
+for n in range(root + 1, root + 1 + root_length):
+    entry = quad(n)
+    if entry >> 24 == 0xD1:
+        unit = n + (entry & 0xFFFFFF)
+assert unit is not None
+values = {quad(n) >> 24: quad(n) & 0xFFFFFF for n in range(unit + 1, unit + 1 + (quad(unit) >> 16))}
+assert values[0x12] == 0xA02D and values[0x13] == 0x010001
+# rom1394_get_node_type: AV/C when spec_id 0xA02D and sw_version & 0x010000.
+assert values[0x12] == 0xA02D and values[0x13] & 0x010000 and values[0x13] != 0x100
+# Every block's CRC checks out.
+for start in (0, root, unit):
+    length = (quad(start) >> 16) & 0xFF
+    assert quad(start) & 0xFFFF == fwcdev.crc16_itu_t(wire[(start + 1) * 4 : (start + 1 + length) * 4])
+PY
+
+# 5. Listener loop against a scripted /dev/fw* backend.
+PYTHONPATH=src python3 - <<'PY' || fail "camera REC trigger loop must ack, respond and dispatch correctly"
+import struct
+import threading
+import time
+
+from equip1d import avc, fwcdev
+from equip1d.camera_trigger import CameraRecTrigger
+
+
+class FakeDevice:
+    def __init__(self, path, node_id, local_node_id, generation, log):
+        self.path, self.node_id, self.local_node_id, self.generation = path, node_id, local_node_id, generation
+        self.events, self.sent, self.released, self.closed, self.log = [], [], [], False, log
+
+    @property
+    def is_local(self):
+        return self.node_id == self.local_node_id
+
+    @property
+    def name(self):
+        return self.path.rsplit("/", 1)[-1]
+
+    def fileno(self):
+        return id(self)
+
+    def get_info(self):
+        return None
+
+    def apply_bus_reset(self, event):
+        self.node_id, self.local_node_id, self.generation = event.node_id, event.local_node_id, event.generation
+
+    def allocate_fcp_command(self):
+        self.log.append(("allocate", self.path))
+        return 1
+
+    def add_descriptor(self, quadlets):
+        self.log.append(("descriptor", self.path, list(quadlets)))
+        return 2
+
+    def send_write(self, offset, payload, generation):
+        self.sent.append((offset, avc.format_frame(payload), generation))
+
+    def release_request(self, handle):
+        self.released.append(handle)
+
+    def read_event(self):
+        return self.events.pop(0) if self.events else None
+
+    def close(self):
+        self.closed = True
+
+
+class FakeBackend:
+    def __init__(self, devices):
+        self.devices = {device.path: device for device in devices}
+
+    def device_paths(self):
+        return sorted(self.devices)
+
+    def open(self, path):
+        device = self.devices[path]
+        device.closed = False
+        return device
+
+    def guid(self, device):
+        return {"fw0": 0x0011063300AABBCC, "fw1": 0x0000850000123456}.get(device.name)
+
+    def wait(self, devices, timeout):
+        ready = [device for device in devices if device.events]
+        if not ready and timeout:
+            time.sleep(min(timeout, 0.01))
+        return ready
+
+
+class Clock:
+    now = 100.0
+
+    def __call__(self):
+        return self.now
+
+
+def request(frame, source=0xFFC1, generation=5, handle=1, destination=0xFFC0):
+    payload = bytes.fromhex(frame)
+    blob = struct.pack("=QIIQIIIIII", 0, 6, fwcdev.write_tcode(len(payload)), fwcdev.FCP_COMMAND_OFFSET, source, destination, 0, generation, handle, len(payload))
+    return fwcdev.parse_event(blob + payload)
+
+
+log = []
+local = FakeDevice("/dev/fw0", 0xFFC0, 0xFFC0, 5, log)
+camera = FakeDevice("/dev/fw1", 0xFFC1, 0xFFC0, 5, log)
+backend = FakeBackend([local, camera])
+commands = []
+
+
+def on_command(action):
+    # The AV/C response must already be on its way when the daemon is asked
+    # to act (start_recording can take seconds).
+    commands.append((action, list(camera.sent)))
+
+
+clock = Clock()
+trigger = CameraRecTrigger(on_command, backend=backend, clock=clock, allow_local=False)
+trigger._try_setup(force=True)
+assert log == [("allocate", "/dev/fw0"), ("descriptor", "/dev/fw0", [0x00020000, 0x1200A02D, 0x13010001])], log
+snap = trigger.snapshot()
+assert snap.active and snap.status == "listening", snap
+
+# Status poll from the camera: released, answered on the camera's fd.
+local.events.append(request("01 20 D0 7F", handle=11))
+trigger.step(0)
+assert local.released == [11]
+assert camera.sent == [(0xFFFFF0000D00, "0C 20 C4 60", 5)], camera.sent
+
+# UNIT INFO carries the OUI of the local controller's GUID as company_ID.
+local.events.append(request("01 FF 30 FF FF FF FF FF", handle=12))
+trigger.step(0)
+assert camera.sent[-1] == (0xFFFFF0000D00, "0C FF 30 07 20 00 11 06", 5), camera.sent[-1]
+
+# RECORD: ACCEPTED is sent first, then the daemon is told.
+camera.sent.clear()
+local.events.append(request("00 20 C2 75", handle=13))
+trigger.step(0)
+assert commands == [("record", [(0xFFFFF0000D00, "09 20 C2 75", 5)])], commands
+assert trigger.snapshot().last_command == "record"
+assert trigger.snapshot().controller == "0x0000850000123456"
+assert trigger.snapshot().reported_state == "recording"
+
+# The daemon confirms; NOTIFY then fires CHANGED when recording stops.
+trigger.update_status(avc.TargetStatus(recording=True))
+local.events.append(request("03 20 D0 7F", handle=14))
+trigger.step(0)
+assert camera.sent[-1] == (0xFFFFF0000D00, "0F 20 C2 75", 5)
+trigger.update_status(avc.TargetStatus(recording=False))
+trigger.step(0)
+assert camera.sent[-1] == (0xFFFFF0000D00, "0D 20 C4 60", 5), camera.sent[-1]
+
+# dvgrab's own discovery query arrives from the local node: refused locally.
+local.events.append(request("01 FF 31 07 FF FF FF FF", source=0xFFC0, handle=15))
+trigger.step(0)
+assert local.sent == [(0xFFFFF0000D00, "08 FF 31 07 FF FF FF FF", 5)], local.sent
+
+# Bus reset to generation 6; a late generation-5 request is dropped (but released).
+local.events.append(fwcdev.BusResetEvent(0, 0xFFC0, 0xFFC0, 0xFFC0, 0xFFC0, 0xFFC0, 6))
+camera.events.append(fwcdev.BusResetEvent(0, 0xFFC1, 0xFFC0, 0xFFC0, 0xFFC0, 0xFFC0, 6))
+trigger.step(0)
+before = list(camera.sent)
+local.events.append(request("01 20 D0 7F", generation=5, handle=16))
+trigger.step(0)
+assert local.released[-1] == 16 and camera.sent == before, "stale generation must not be answered"
+local.events.append(request("01 20 D0 7F", generation=6, handle=17))
+trigger.step(0)
+assert camera.sent[-1] == (0xFFFFF0000D00, "0C 20 C4 60", 6)
+
+# A controller that appeared after the last scan is found on demand.
+late = FakeDevice("/dev/fw2", 0xFFC2, 0xFFC0, 6, log)
+backend.devices[late.path] = late
+local.events.append(request("01 20 D0 7F", source=0xFFC2, generation=6, handle=18))
+trigger.step(0)
+assert late.sent == [(0xFFFFF0000D00, "0C 20 C4 60", 6)], late.sent
+
+# A failing daemon callback reports the truth (stopped) right away.
+def broken(action):
+    raise RuntimeError("no loop")
+trigger.on_command = broken
+local.events.append(request("00 20 C2 75", generation=6, handle=19))
+trigger.step(0)
+assert trigger.snapshot().reported_state == "stopped"
+assert "no loop" in (trigger.snapshot().error or "")
+trigger.on_command = on_command
+
+# Frames are kept for bring-up.
+assert any("rx 0xFFC1 00 20 C2 75" in line for line in trigger.snapshot().frames)
+
+# Stopping closes every fd, which removes the unit directory.
+trigger.stop()
+assert local.closed and camera.closed and late.closed
+assert not trigger.snapshot().active
+
+# Never advertise (bus reset) while recording; never without a local node.
+log.clear()
+waiting = CameraRecTrigger(on_command, backend=FakeBackend([FakeDevice("/dev/fw0", 0xFFC0, 0xFFC0, 1, log)]), clock=clock)
+waiting.update_status(avc.TargetStatus(recording=True))
+waiting._try_setup(force=True)
+assert log == [] and waiting.snapshot().status == "waiting"
+nolocal = CameraRecTrigger(on_command, backend=FakeBackend([FakeDevice("/dev/fw1", 0xFFC1, 0xFFC0, 1, log)]), clock=clock)
+nolocal._try_setup(force=True)
+assert log == [] and nolocal.snapshot().status == "error"
+
+# The real thread: start() advertises synchronously, the thread answers,
+# stop() joins it and closes the fds.
+log.clear()
+local = FakeDevice("/dev/fw0", 0xFFC0, 0xFFC0, 1, log)
+camera = FakeDevice("/dev/fw1", 0xFFC1, 0xFFC0, 1, log)
+threaded = CameraRecTrigger(lambda action: None, backend=FakeBackend([local, camera]))
+assert threaded.start() is True
+assert log[0][0] == "allocate" and log[1][0] == "descriptor", "unit must be advertised before start() returns"
+assert any(thread.name == "fw-avc-target" for thread in threading.enumerate())
+local.events.append(request("01 20 D0 7F", generation=1, handle=1))
+deadline = time.monotonic() + 2
+while not camera.sent and time.monotonic() < deadline:
+    time.sleep(0.01)
+assert camera.sent == [(0xFFFFF0000D00, "0C 20 C4 60", 1)], camera.sent
+threaded.stop()
+assert not threaded.running and local.closed
+PY
+
+# 6. Daemon wiring: default off, persisted, refuses to toggle mid-recording,
+#    reports a failed camera REC.
+PYTHONPATH=src python3 - <<'PY' || fail "daemon must expose and persist the camera REC trigger setting"
+import asyncio
+import os
+import tempfile
+from pathlib import Path
+
+os.environ.pop("EQUIP1_CAMERA_REC_TRIGGER", None)
+os.environ["EQUIP1_DAEMON_DEBUG_LOG"] = os.path.join(tempfile.gettempdir(), "equip1-camera-trigger-test.log")
+
+from equip1d.models import DaemonState
+from equip1d.service import CommandError, Equip1Daemon
+from equip1d.settings import CAMERA_REC_TRIGGER_DEFAULT, Equip1Settings
+
+assert CAMERA_REC_TRIGGER_DEFAULT is False
+
+with tempfile.TemporaryDirectory() as tmp:
+    ini = Path(tmp) / "equip-1.ini"
+    settings = Equip1Settings(ini)
+    assert settings.load_camera_rec_trigger() is False
+    settings.save_camera_rec_trigger(True)
+    assert settings.load_camera_rec_trigger() is True
+    os.environ["EQUIP1_CAMERA_REC_TRIGGER"] = "0"
+    assert settings.load_camera_rec_trigger() is False
+    del os.environ["EQUIP1_CAMERA_REC_TRIGGER"]
+    settings.save_camera_rec_trigger(False)
+
+    daemon = Equip1Daemon(capture_dir=tmp, settings=settings)
+    assert daemon.camera_rec_trigger is False
+
+    class StubTrigger:
+        def __init__(self):
+            self.running = False
+            self.failed = []
+            self.statuses = []
+
+        def start(self):
+            self.running = True
+            return True
+
+        def stop(self):
+            self.running = False
+
+        def update_status(self, status):
+            self.statuses.append(status)
+
+        def intent_failed(self, message):
+            self.failed.append(message)
+
+        def snapshot(self):
+            from equip1d.camera_trigger import TriggerSnapshot
+            return TriggerSnapshot(active=self.running, status="listening" if self.running else "off")
+
+    stub = StubTrigger()
+    daemon.camera_trigger = stub
+
+    async def main():
+        state = await daemon.snapshot()
+        assert state["settings"]["camera_rec_trigger"] is False
+        assert state["camera_trigger"]["enabled"] is False and state["camera_trigger"]["status"] == "off"
+        assert stub.statuses and stub.statuses[-1].recording is False
+
+        state = await daemon.set_camera_rec_trigger(True)
+        assert stub.running and state["camera_trigger"]["active"] is True
+        assert Equip1Settings(ini).load_camera_rec_trigger() is True
+
+        daemon.recorder.state.active = True
+        daemon.recorder.poll = lambda: None
+        try:
+            await daemon.set_camera_rec_trigger(False)
+        except CommandError as exc:
+            assert "Stop recording" in str(exc)
+        else:
+            raise AssertionError("toggling while recording must be refused")
+        assert stub.running
+        daemon.recorder.state.active = False
+
+        async def refuse():
+            raise CommandError("Storage full")
+        daemon.start_recording = refuse
+        await daemon._camera_trigger_command("record")
+        assert stub.failed and "Storage full" in stub.failed[-1]
+
+        state = await daemon.set_camera_rec_trigger(False)
+        assert not stub.running and state["camera_trigger"]["enabled"] is False
+
+    asyncio.run(main())
+
+assert "camera_trigger" in DaemonState.__dataclass_fields__
+PY
+
+grep -q '^camera_rec_trigger = false' src/buildroot/overlay/etc/equip1/equip-1.ini || fail "default INI must keep camera_rec_trigger off"
+grep -q 'EQUIP1_CAMERA_REC_TRIGGER recording camera_rec_trigger 0' src/buildroot/overlay/etc/init.d/S60equip1d || fail "init script must export the camera REC trigger default"
+grep -q '/api/settings/camera-rec-trigger' src/equip1d/api.py || fail "REST API must expose the camera REC trigger setting"
+grep -q 'setCameraRecTrigger' src/uis/web/composables/useEquip1State.ts || fail "web composable must expose the camera REC trigger setter"
+grep -q 'Camera REC Trigger' src/uis/web/pages/index.vue || fail "web UI must show the camera REC trigger toggle"
+grep -q 'camera_rec_trigger' src/docs/runtime-settings.md || fail "runtime settings docs must list camera_rec_trigger"
+grep -q 'camera-rec-trigger.md' src/docs/README.md || fail "docs index must link the camera REC trigger notes"
+[ -f src/docs/camera-rec-trigger.md ] || fail "camera REC trigger docs must exist"
+if grep -Eq 'camera_trigger|fwcdev|from \.avc|import avc' src/equip1d/dvsource.py src/equip1d/recorder.py; then
+  fail "the DV reader and recording sink must not depend on the FireWire target code"
+fi
+if grep -q -- '-guid' src/equip1d/dvsource.py; then
+  fail "dvgrab must keep broadcast capture (no -guid, which switches to CMP)"
+fi
+
+echo "ok - camera REC trigger answers AV/C, stays off by default and is wired to the daemon"
