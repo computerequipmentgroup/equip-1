@@ -329,24 +329,53 @@ with tempfile.TemporaryDirectory() as tmp:
     stsd = b"\x00\x00\x00\x10stsd" + b"\x00" * 4 + b"dvh5"
     moov = (8 + len(stsd)).to_bytes(4, "big") + b"moov" + stsd
     mov.write_bytes(b"\x00\x00\x00\x14ftypqt  \x00\x00\x02\x00qt  " + (8 + len(mdat)).to_bytes(4, "big") + b"mdat" + mdat + moov)
-    assert StorageManager._mov_dif_channels(mov) == 4
+    assert StorageManager.capture_dif_profile(mov) == dif.DVCPROHD_1080I50
     assert StorageManager._capture_bytes_per_minute(mov) == 4 * DV_BYTES_PER_MINUTE
+    for tag, profile in ((b"dvhq", dif.DVCPROHD_720P50), (b"dvhp", dif.DVCPROHD_720P60), (b"dv5n", dif.DVCPRO50_525)):
+        mov.write_bytes(mov.read_bytes()[:-4] + tag)
+        assert StorageManager.capture_dif_profile(mov) == profile, tag
+    mov.write_bytes(mov.read_bytes()[:-4] + b"dvc ")
+    assert StorageManager.capture_dif_profile(mov) is None
+    assert StorageManager._capture_bytes_per_minute(mov) == DV_BYTES_PER_MINUTE
+    # A DV25 file whose VS byte claims HD stays DV25 (no channel 1 follows).
+    fake = Path(tmp) / "fake.dv"
+    fake.write_bytes(build_frame(dif.DV25_525, vs_pc3=0xD5) * 5)
+    assert StorageManager.capture_dif_profile(fake) == dif.DV25_525
+    assert StorageManager.capture_ffmpeg_unsupported(fake) is None
+    # 1035i: no ffmpeg decoder, so no thumbnail and no MP4 export (not even tried).
+    raw1035 = Path(tmp) / "c.dv"
+    raw1035.write_bytes(build_frame(dif.DVCPROHD_1035I60) * 2)
+    assert StorageManager.capture_dif_profile(raw1035) == dif.DVCPROHD_1035I60
+    assert "1035i" in StorageManager.capture_ffmpeg_unsupported(raw1035)
+    assert storage.generate_thumbnail(raw1035, ffmpeg_bin="/nonexistent/ffmpeg") is None
+    try:
+        storage.convert_capture_to_mp4(raw1035, ffmpeg_bin="/nonexistent/ffmpeg")
+    except RuntimeError as exc:
+        assert "not supported" in str(exc) and "1035i" in str(exc), exc
+    else:
+        raise AssertionError("1035i MP4 export must be refused")
+    assert StorageManager.capture_ffmpeg_unsupported(hd) is None
 PY
 
-PYTHONPATH=src python3 - <<'PY' || fail "CIP header parsing and dvgrab mode lines"
+PYTHONPATH=src:src/tests python3 - <<'PY' || fail "CIP header parsing and dvgrab mode lines"
 from equip1d import dif
 
-for blocks, fn, fdf, channels in ((1, 0, 0x00, 1), (2, 1, 0x74, 2), (4, 2, 0x70, 4), (4, 2, 0xF0, 4)):
-    packet = dif.build_cip(dbc=12, fdf=fdf, fn=fn, sid=3) + b"\x00" * (480 * blocks)
-    header = dif.parse_cip(packet)
-    assert len(packet) == 8 + 480 * blocks
-    assert (header.sid, header.dbs, header.fn, header.dbc, header.fdf) == (3, 0x78, fn, 12, fdf), header
-    assert header.data_blocks == blocks and header.dif_channels == channels
+# FN is 0 at every DV rate (unsplit 480-byte source packets); the block
+# count comes from the payload length alone, whatever FN says.
+for blocks, fdf, channels in ((1, 0x00, 1), (2, 0x74, 2), (4, 0x70, 4), (4, 0xF0, 4)):
+    for fn in (0, 1, 2):
+        packet = dif.build_cip(dbc=12, fdf=fdf, fn=fn, sid=3) + b"\x00" * (480 * blocks)
+        header = dif.parse_cip(packet)
+        assert len(packet) == 8 + 480 * blocks
+        assert (header.sid, header.dbs, header.fn, header.dbc, header.fdf) == (3, 0x78, fn, 12, fdf), header
+        assert header.data_blocks == blocks and header.dif_channels == channels
     assert header.fifty_hz == bool(fdf & 0x80)
-assert dif.parse_cip(dif.build_cip(0, 0x70, 2)).empty
+assert dif.parse_cip(dif.build_cip(0, 0x70)).empty
 assert dif.parse_cip(b"\x00" * 4) is None
-assert dif.parse_cip(dif.build_cip(0, 0x70, 2)).stype == 0x1C
-assert dif.CIP_STYPE_NAMES[dif.parse_cip(dif.build_cip(0, 0xF4, 1)).stype].startswith("DVCPRO50")
+assert dif.parse_cip(dif.build_cip(0, 0x70)).stype == 0x1C
+assert dif.CIP_STYPE_NAMES[dif.parse_cip(dif.build_cip(0, 0xF4)).stype].startswith("DVCPRO50")
+from dif_synth import packetize
+assert {dif.parse_cip(packet).fn for packet in packetize(b"\x00" * 480 * 40, 4, 0x70)} == {0}
 
 assert dif.parse_dvgrab_signal_mode("AV/C output signal mode 0x70 (response 0x0c207870)") == 0x70
 assert dif.parse_dvgrab_signal_mode("Capture Started") is None
@@ -354,6 +383,185 @@ assert dif.describe_signal_mode(0x70) == "DVCPRO HD (100 Mb/s) 60 Hz"
 assert dif.describe_signal_mode(0xF0) == "DVCPRO HD (100 Mb/s) 50 Hz"
 assert dif.describe_signal_mode(0x90) == "HDV (MPEG-2 TS)"
 assert dif.describe_signal_mode(0x00) == "SD (DV25) 60 Hz"
+PY
+
+PYTHONPATH=src:src/tests python3 - <<'PY' || fail "short DIF heads and parser errors must never stop the reader thread"
+from dif_synth import build_frame, build_stream
+from equip1d import dif
+from equip1d.dvmetadata import DvRecordingDateScanner, DvTimecodeScanner, dv_frame_size
+from equip1d.dvsource import DvSource, STREAM_FORMAT_DV
+
+class Loop:
+    def call_soon_threadsafe(self, callback, *args):
+        callback(*args)
+
+# Every head length, with the VS pack where ffmpeg reads it, moved to another
+# VAUX slot, and missing: the parsers return, they never raise.
+frame = build_frame(dif.DVCPROHD_1080I60)
+no_vs = bytearray(build_frame(dif.DV25_525))
+no_vs[448:453] = b"\xff" * 5
+moved = bytearray(build_frame(dif.DVCPROHD_1080I60))
+moved[448:453] = b"\xff" * 5
+moved[243:248] = bytes([dif.VS_PACK, 0xFF, 0xFF, 0xD4, 0xFF])  # VAUX 0, pack 0
+for head in (frame, bytes(no_vs), bytes(moved)):
+    for length in range(0, 1200):
+        buf = head[:length]
+        dif.read_vs_stype(buf)
+        dif.profile_at(buf)
+        dif.unit_bytes_at(buf)
+        dif.classify_dif(buf)
+        dif.is_dif_frame_start(buf, 0)
+        dv_frame_size(buf)
+        DvTimecodeScanner().feed(buf)
+        DvRecordingDateScanner().feed(buf)
+    for length in range(452, 477):
+        assert DvTimecodeScanner().feed(head[:length]) is None
+# Short heads fall back to DSF sizing; a whole VAUX area finds the moved pack.
+assert dv_frame_size(bytes(moved)[:470]) == 120000
+assert dv_frame_size(bytes(moved)[:480]) == dif.DVCPROHD_1080I60.unit_bytes
+assert dif.read_vs_stype(bytes(moved)[:470]) is None and dif.read_vs_stype(bytes(moved)[:480]) == 0x14
+
+# The live path from the review: whole DV25 frames without a VS pack, then a
+# leftover of 452-476 bytes, in two reads.
+stream = bytearray(build_stream(dif.DV25_525, 12))
+for start in range(0, len(stream), 120000):
+    stream[start + 448:start + 453] = b"\xff" * 5
+for leftover in (452, 460, 476):
+    source = DvSource()
+    out = source._prepare_chunk(bytes(stream[:1300000]), Loop())
+    out += source._prepare_chunk(bytes(stream[1300000:120000 * 11 + leftover]), Loop())
+    assert out == bytes(stream[:120000 * 11 + leftover])
+    assert source.stream_format == STREAM_FORMAT_DV and source._scan_dif_metadata
+
+# A scanner that raises anyway only switches metadata off; bytes pass through.
+source = DvSource()
+source._prepare_chunk(build_stream(dif.DV25_525, 2), Loop())
+def boom(chunk):
+    raise IndexError("synthetic parser bug")
+source._timecode_scanner.feed = boom
+chunk = build_stream(dif.DV25_525, 1, seed=3)
+assert source._prepare_chunk(chunk, Loop()) == chunk
+assert not source._scan_dif_metadata
+assert source._prepare_chunk(chunk, Loop()) == chunk
+# Same for the normalizer: it disables itself and passes the chunk unchanged.
+source = DvSource()
+source._prepare_chunk(build_stream(dif.DV25_525, 2), Loop())
+original = dif.normalize_dif_ids
+def broken(chunk, first_block):
+    raise ValueError("synthetic normalizer bug")
+dif.normalize_dif_ids = broken
+try:
+    odd = build_stream(dif.DV25_525, 1, arb=0)
+    assert source._prepare_chunk(odd, Loop()) == odd
+    assert not source._normalize_dif_headers
+finally:
+    dif.normalize_dif_ids = original
+PY
+
+PYTHONPATH=src:src/tests python3 - <<'PY' || fail "a DV25 stream whose VS byte claims HD must stay DV for its whole length"
+import queue
+from dif_synth import build_stream
+from equip1d import dif
+from equip1d.dvmetadata import DvTimecodeScanner, dv_frame_size
+from equip1d.dvsource import DvSource, STREAM_FORMAT_DV
+
+class Loop:
+    def call_soon_threadsafe(self, callback, *args):
+        callback(*args)
+
+for pc3 in (0xD4, 0xD5, 0xD8, 0xC4):
+    fake = build_stream(dif.DV25_525, 40, vs_pc3=pc3, timecode=(0, 0, 1, 2))
+    assert dv_frame_size(fake) == 120000, pc3
+    scanner = DvTimecodeScanner()
+    scanner.feed(fake)
+    assert scanner.profile is None and str(scanner.latest) == "00:00:01:02", (pc3, scanner.profile)
+    source = DvSource()
+    for start in range(0, len(fake), 128 * 1024):
+        source._prepare_chunk(fake[start:start + 128 * 1024], Loop())
+        if source.stream_format == STREAM_FORMAT_DV and source._rec_queue is None:
+            # A MOV mux "running" from the moment the stream is known.
+            source._rec_queue = queue.Queue()
+            source._rec_proc = object()
+    assert source.stream_format == STREAM_FORMAT_DV, (pc3, source.stream_format)
+    assert source.dif_profile is None, (pc3, source.dif_profile)
+    assert source.recording_error is None, (pc3, source.recording_error)
+    assert source.latest_timecode == "00:00:01:02"
+PY
+
+PYTHONPATH=src:src/tests python3 - <<'PY' || fail "DVCPRO HD found after the DV fallback must still grow the pipe"
+from dif_synth import build_stream
+from equip1d import dif
+from equip1d.dvsource import DvSource, HD_PIPE_BYTES, STREAM_FORMAT_DV, STREAM_FORMAT_DVCPROHD
+
+class Loop:
+    def call_soon_threadsafe(self, callback, *args):
+        callback(*args)
+
+# Header byte 3 without the 0x3F reserved bits: no frame start matches, so
+# the stream is first taken as DV by the fallback, then the frame walker
+# identifies 1080i60.
+stream = bytearray(build_stream(dif.DVCPROHD_1080I60, 8))
+for start in range(0, len(stream), 80):
+    if stream[start] >> 5 == 0:
+        stream[start + 3] = 0x00
+assert dif.find_dif_frame_start(bytes(stream)) == -1
+source = DvSource()
+source._read_fd = 99
+sizes = []
+source._set_pipe_size = lambda fd, size=None: sizes.append((fd, size))
+formats = []
+for start in range(0, len(stream), 128 * 1024):
+    source._prepare_chunk(bytes(stream[start:start + 128 * 1024]), Loop())
+    formats.append(source.stream_format)
+assert STREAM_FORMAT_DV in formats and formats[-1] == STREAM_FORMAT_DVCPROHD, formats
+assert source.dif_profile == dif.DVCPROHD_1080I60
+assert sizes and sizes[-1] == (99, max(source._pipe_size, HD_PIPE_BYTES)), sizes
+PY
+
+PYTHONPATH=src:src/tests python3 - <<'PY' || fail "1035i preview must not start ffmpeg; the state must carry the capture extension"
+import asyncio
+from equip1d import dif
+from equip1d.dvsource import DvSource, STREAM_FORMAT_DVCPROHD
+from equip1d.models import CameraState
+from equip1d.preview import MjpegPreview
+
+async def collect(preview, mkv):
+    stream = preview.stream_mkv() if mkv else preview.stream()
+    return [chunk async for chunk in stream]
+
+source = DvSource()
+source._stream_format = STREAM_FORMAT_DVCPROHD
+source._dif_profile = dif.DVCPROHD_1035I60
+# A missing ffmpeg would raise if the preview tried to start it.
+preview = MjpegPreview(source, ffmpeg_bin="/nonexistent/ffmpeg")
+assert asyncio.run(collect(preview, False)) == []
+assert asyncio.run(collect(preview, True)) == []
+assert not preview.active
+
+assert CameraState().capture_extension is None and CameraState().dif_profile is None
+
+# The daemon state carries the extension _recording_extension() picks, so the
+# UI never re-derives the container rules.
+import os, tempfile
+from types import SimpleNamespace
+from equip1d.settings import Equip1Settings
+from equip1d.service import Equip1Daemon
+with tempfile.TemporaryDirectory() as tmp:
+    daemon = Equip1Daemon(os.path.join(tmp, "captures"), settings=Equip1Settings(os.path.join(tmp, "equip-1.ini")))
+    daemon.camera.probe = lambda: SimpleNamespace(connected=True, name="AG-HVX200", device="/dev/fw1")
+    for stream_format, profile, selected, name, extension in (
+        ("dvcprohd", dif.DVCPROHD_1035I60, "mov", "dvcprohd-1035i60", "dv"),
+        ("dv", dif.DVCPRO50_525, "avi", "dvcpro50-525", "mov"),
+        ("dvcprohd", dif.DVCPROHD_720P50, "avi", "dvcprohd-720p50", "mov"),
+        ("dv", dif.DV25_525, "avi", "dv25-525", "avi"),
+        ("hdv", None, "mov", None, "m2t"),
+        ("unknown", None, "mov", None, None),
+    ):
+        daemon.dv._stream_format = stream_format
+        daemon.dv._dif_profile = profile
+        daemon.recording_format = selected
+        camera = daemon._snapshot_unlocked().to_dict()["camera"]
+        assert (camera["dif_profile"], camera["capture_extension"]) == (name, extension), (stream_format, camera)
 PY
 
 echo "ok - DVCPRO HD detection, normalizer, mux, scanners and storage"

@@ -114,6 +114,12 @@ class MjpegPreview:
         unit = "chunk" if mkv else "frame"
         try:
             stream_format = await self.source.wait_for_stream_format(timeout=2.0)
+            profile = self.source.dif_profile
+            if profile is not None and not profile.ffmpeg_supported:
+                # ffmpeg has no decoder for it (DVCPRO HD 1035i): an empty
+                # stream instead of an ffmpeg that fails on every frame.
+                self._log(f"{label} not available for {profile.label}", always=True)
+                return
             self._log(
                 f"starting {label} from shared {stream_format.upper()} source recording={recording}",
                 always=True,

@@ -66,16 +66,17 @@ const normalizeAutoMp4Mode = (value: any, fallback = 'off') => {
   return ['off', 'foreground', 'background'].includes(clean) ? clean : 'off'
 }
 
-// Mirrors equip1d's _recording_extension: HDV is always .m2t, and DVCPRO HD
-// records AVI selections as MOV (AVI has no DVCPRO HD codec tag).
-const captureExtension = (streamFormat: string, recordingFormat: string) => {
-  if (streamFormat === 'hdv') return 'm2t'
-  const extension = normalizeRecordingFormat(recordingFormat)
-  return streamFormat === 'dvcprohd' && extension === 'avi' ? 'mov' : extension
+// equip1d reports the extension it will record to (camera.capture_extension),
+// which already applies its container rules: HDV is .m2t, DVCPRO50/HD AVI
+// selections become .mov, DVCPRO HD 1035i stays .dv. Without it (no stream
+// yet), only the HDV rule is known.
+const captureExtension = (camera: Record<string, any> | null | undefined, recordingFormat: string) => {
+  if (camera?.capture_extension) return String(camera.capture_extension)
+  return camera?.format === 'hdv' ? 'm2t' : normalizeRecordingFormat(recordingFormat)
 }
 
-const formatCaptureName = (date = new Date(), naming: Record<string, any> = defaultCaptureNaming, streamFormat = 'dv', recordingFormat = defaultRecordingFormat) =>
-  `${renderCaptureStem(naming, date)}.${captureExtension(streamFormat, recordingFormat)}`
+const formatCaptureName = (date = new Date(), naming: Record<string, any> = defaultCaptureNaming, camera: Record<string, any> | null = null, recordingFormat = defaultRecordingFormat) =>
+  `${renderCaptureStem(naming, date)}.${captureExtension(camera, recordingFormat)}`
 
 const mockCaptureRows = (): CaptureEntry[] => {
   const now = Date.now() / 1000
@@ -249,7 +250,7 @@ const applyMockCommand = (state: Ref<Equip1State | null>, captures: Ref<CaptureE
     current.storage.base_used_bytes = current.storage.used_bytes
     current.recording = {
       active: true,
-      filename: formatCaptureName(new Date(startedAt), current.capture_naming || defaultCaptureNaming, current.camera?.format || 'dv', current.settings?.recording_format),
+      filename: formatCaptureName(new Date(startedAt), current.capture_naming || defaultCaptureNaming, current.camera, current.settings?.recording_format),
       started_at: startedAt,
       elapsed_seconds: 0,
       pid: 4242,

@@ -157,6 +157,9 @@ class DvSource:
 
         self._date_scanner = DvRecordingDateScanner()
         self._timecode_scanner = DvTimecodeScanner()
+        # Cleared if a scanner ever raises: metadata is best effort and must
+        # never stop the reader thread (and with it the recording).
+        self._scan_dif_metadata = True
         self._latest_recording_datetime = None
         self._latest_timecode = None
         self._stream_format: StreamFormat = STREAM_FORMAT_UNKNOWN
@@ -237,6 +240,7 @@ class DvSource:
         self._dif_normalizer_logged = False
         self._date_scanner = DvRecordingDateScanner()
         self._timecode_scanner = DvTimecodeScanner()
+        self._scan_dif_metadata = True
         self._latest_recording_datetime = None
         self._latest_timecode = None
         self._stream_format = STREAM_FORMAT_UNKNOWN
@@ -422,7 +426,18 @@ class DvSource:
         if self._stream_format == STREAM_FORMAT_HDV:
             return chunk
 
-        chunk = self._normalize_dif_chunk(chunk)
+        chunk = self._normalize_dif_chunk(chunk, loop)
+        if self._scan_dif_metadata:
+            try:
+                self._scan_dif_chunk(chunk, loop)
+            except Exception as exc:
+                self._scan_dif_metadata = False
+                loop.call_soon_threadsafe(
+                    log, f"dvsource: DV metadata scanning disabled after a parser error: {exc!r}", "warning"
+                )
+        return chunk
+
+    def _scan_dif_chunk(self, chunk: bytes, loop: asyncio.AbstractEventLoop) -> None:
         recorded_at = self._date_scanner.feed(chunk)
         if recorded_at is not None:
             self._latest_recording_datetime = recorded_at
@@ -432,7 +447,6 @@ class DvSource:
         scanned = self._timecode_scanner.profile
         if scanned is not None and scanned != self._dif_profile:
             self._on_dif_profile_change(scanned, loop)
-        return chunk
 
     def _set_stream_format(
         self,
@@ -446,9 +460,14 @@ class DvSource:
         # walker then fills it in from the first frames it parses.
         self._dif_profile = profile
         self._stream_format = stream_format
-        if stream_format == STREAM_FORMAT_DVCPROHD and self._read_fd is not None:
-            self._set_pipe_size(self._read_fd, max(self._pipe_size, HD_PIPE_BYTES))
+        if profile is not None:
+            self._grow_pipe_for(profile)
         loop.call_soon_threadsafe(self._notify_stream_format, stream_format)
+
+    def _grow_pipe_for(self, profile: dif.DifProfile) -> None:
+        # The pipe never shrinks again: dropping buffered bytes is not an option.
+        if profile.hd and self._read_fd is not None:
+            self._set_pipe_size(self._read_fd, max(self._pipe_size, HD_PIPE_BYTES))
 
     def _notify_stream_format(self, stream_format: StreamFormat) -> None:
         profile = self._dif_profile
@@ -464,6 +483,8 @@ class DvSource:
         previous = self._dif_profile
         self._dif_profile = profile
         self._stream_format = STREAM_FORMAT_DVCPROHD if profile.hd else STREAM_FORMAT_DV
+        # A stream first taken as DV by the fallback still needs the HD pipe.
+        self._grow_pipe_for(profile)
         if previous is None:
             message = f"DIF stream identified as {profile.label}"
         else:
@@ -522,13 +543,23 @@ class DvSource:
             start = chunk.find(b"\x47", start + 1)
         return -1
 
-    def _normalize_dif_chunk(self, chunk: bytes) -> bytes:
+    def _normalize_dif_chunk(self, chunk: bytes, loop: asyncio.AbstractEventLoop | None = None) -> bytes:
         if not self._normalize_dif_headers or not chunk:
             return chunk
 
         first_block = (80 - self._dif_stream_offset) % 80
         self._dif_stream_offset = (self._dif_stream_offset + len(chunk)) % 80
-        chunk, changed = dif.normalize_dif_ids(chunk, first_block)
+        try:
+            chunk, changed = dif.normalize_dif_ids(chunk, first_block)
+        except Exception as exc:
+            # Pass the bytes through unchanged rather than lose the recording.
+            self._normalize_dif_headers = False
+            message = f"dvsource: DIF header normalizer disabled after an error: {exc!r}"
+            if loop is not None:
+                loop.call_soon_threadsafe(log, message, "warning")
+            else:
+                log(message, level="warning")
+            return chunk
         if changed:
             self._dif_normalized_blocks += changed
             if not self._dif_normalizer_logged:

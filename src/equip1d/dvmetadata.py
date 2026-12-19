@@ -52,6 +52,12 @@ def _sequence_count(frame: bytes | bytearray | memoryview) -> int:
     return 12 if len(frame) > 3 and frame[3] & 0x80 else 10
 
 
+def _first_channel_bytes(frame: bytes | bytearray | memoryview) -> int:
+    # The pack readers only look at the first DIF channel of a unit, so a
+    # whole channel is enough (all of a DV25 frame).
+    return _sequence_count(frame) * DIF_SEQUENCE_BYTES
+
+
 def read_recording_datetime(frame: bytes | bytearray | memoryview) -> datetime | None:
     """Extract the camera recording date/time from one raw DV frame.
 
@@ -62,10 +68,7 @@ def read_recording_datetime(frame: bytes | bytearray | memoryview) -> datetime |
     filesystem mtimes on an appliance that otherwise runs in UTC.
     """
 
-    if len(frame) < 4:
-        return None
-    frame_size = dv_frame_size(frame)
-    if len(frame) < frame_size:
+    if len(frame) < _first_channel_bytes(frame):
         return None
 
     for date_pack, time_pack in _recording_date_pack_pairs(frame):
@@ -83,10 +86,7 @@ def read_timecode(frame: bytes | bytearray | memoryview) -> DvTimecode | None:
     ``00:12:43:08``; it is not a wall-clock timestamp.
     """
 
-    if len(frame) < 4:
-        return None
-    frame_size = dv_frame_size(frame)
-    if len(frame) < frame_size:
+    if len(frame) < _first_channel_bytes(frame):
         return None
 
     pack = _find_ssyb_pack(frame, DV_SUBCODE_TIMECODE_PACK)
@@ -188,6 +188,10 @@ class DvTimecodeScanner:
         if dif.read_vs_stype(frame) is None:
             return  # no VS pack (damaged frame): no evidence either way
         profile = dif.profile_at(frame)
+        if profile is not None and profile.channels > 1 and not dif.next_channel_present(frame, 0, profile):
+            # Same rule as classify_dif(): a multi-channel STYPE without the
+            # next channel's header is a damaged byte, not a mode change.
+            return
         if profile is None or profile == self.profile:
             self._candidate = None
             self._candidate_frames = 0

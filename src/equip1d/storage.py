@@ -20,14 +20,16 @@ class MountInfo:
 
 DV_BYTES_PER_MINUTE = 216 * 1024 * 1024
 RAW_DIF_EXTENSIONS = {".dv", ".dif"}
-# MOV sample description tags of multi-channel DIF video and their channels.
-MOV_DIF_TAG_CHANNELS = {
-    b"dv5n": 2,
-    b"dv5p": 2,
-    b"dvh5": 4,
-    b"dvh6": 4,
-    b"dvhp": 4,
-    b"dvhq": 4,
+# MOV sample description tags of multi-channel DIF video. equip1d forces the
+# HD tag per profile when it records (dvsource._recording_mux_command), so the
+# tag alone tells 50 Hz from 60 Hz and 720p from 1080i.
+MOV_DIF_TAG_PROFILES = {
+    b"dv5n": dif.DVCPRO50_525,
+    b"dv5p": dif.DVCPRO50_625,
+    b"dvh5": dif.DVCPROHD_1080I50,
+    b"dvh6": dif.DVCPROHD_1080I60,
+    b"dvhp": dif.DVCPROHD_720P60,
+    b"dvhq": dif.DVCPROHD_720P50,
 }
 CAPTURE_EXTENSIONS = {".dv", ".dif", ".m2t", ".mts", ".ts", ".avi", ".mov", ".mp4", ".mkv"}
 THUMBNAIL_EXTENSION = ".jpg"
@@ -303,6 +305,8 @@ class StorageManager:
         thumbnail_path = self._thumbnail_path_for_capture(capture_path)
         if thumbnail_path.exists() and thumbnail_path.stat().st_size > 0:
             return thumbnail_path
+        if self.capture_ffmpeg_unsupported(capture_path) is not None:
+            return None  # ffmpeg cannot decode it (DVCPRO HD 1035i)
 
         tmp_path = thumbnail_path.with_name(f"{thumbnail_path.stem}.tmp{thumbnail_path.suffix}")
         for seek in ("00:00:05", "00:00:00.5", "00:00:00"):
@@ -353,10 +357,13 @@ class StorageManager:
         if capture_path.suffix.lower() == ".mp4":
             return capture_path
 
+        unsupported = self.capture_ffmpeg_unsupported(capture_path)
+        if unsupported is not None:
+            raise RuntimeError(unsupported)
         profile = self.capture_dif_profile(capture_path)
         if profile is not None and profile.progressive:
-            # 720p DVCPRO HD is progressive; field deinterlacers would only
-            # soften it.
+            # 720p DVCPRO HD is progressive (raw .dv or MOV dvhp/dvhq); field
+            # deinterlacers would only soften it.
             deinterlace = False
 
         target_path = capture_path.with_suffix(".mp4")
@@ -472,31 +479,49 @@ class StorageManager:
 
     @staticmethod
     def _capture_bytes_per_minute(capture_path: Path) -> int:
-        suffix = capture_path.suffix.lower()
-        if suffix in RAW_DIF_EXTENSIONS:
+        if capture_path.suffix.lower() in RAW_DIF_EXTENSIONS | {".mov"}:
             return dif_bytes_per_minute(StorageManager.capture_dif_profile(capture_path))
-        if suffix == ".mov":
-            channels = StorageManager._mov_dif_channels(capture_path)
-            return DV_BYTES_PER_MINUTE * channels
         return DV_BYTES_PER_MINUTE
 
     @staticmethod
-    def capture_dif_profile(capture_path: Path) -> dif.DifProfile | None:
-        """DIF profile of a raw .dv/.dif capture from its first frame header."""
+    def capture_ffmpeg_unsupported(capture_path: Path) -> str | None:
+        """Why ffmpeg cannot read this capture, or None if it can."""
 
-        if capture_path.suffix.lower() not in RAW_DIF_EXTENSIONS:
+        profile = StorageManager.capture_dif_profile(capture_path)
+        if profile is None or profile.ffmpeg_supported:
+            return None
+        return f"MP4 export and thumbnails are not supported for {profile.label} (ffmpeg has no decoder for it)"
+
+    @staticmethod
+    def capture_dif_profile(capture_path: Path) -> dif.DifProfile | None:
+        """DIF profile of a capture: the first frame header of a raw .dv/.dif,
+        or the DVCPRO50/HD sample description tag of a MOV. None for DV25 in
+        MOV/AVI and for everything else."""
+
+        suffix = capture_path.suffix.lower()
+        if suffix == ".mov":
+            return StorageManager._mov_dif_profile(capture_path)
+        if suffix not in RAW_DIF_EXTENSIONS:
             return None
         try:
             with capture_path.open("rb") as handle:
                 head = handle.read(dif.DIF_SEQUENCE_BYTES)
+                if not dif.is_dif_frame_start(head, 0):
+                    return None
+                profile = dif.profile_at(head, 0)
+                if profile is None or profile.channels == 1:
+                    return profile
+                # Same rule as the live classifier: trust a multi-channel
+                # STYPE only if channel 1 follows, else it is plain DV.
+                handle.seek(profile.channel_bytes)
+                if dif.is_next_channel_header(head[1], handle.read(3)):
+                    return profile
+                return dif.profile_for(None, profile.fifty_hz)
         except OSError:
             return None
-        if not dif.is_dif_frame_start(head, 0):
-            return None
-        return dif.profile_at(head, 0)
 
     @staticmethod
-    def _mov_dif_channels(capture_path: Path) -> int:
+    def _mov_dif_profile(capture_path: Path) -> dif.DifProfile | None:
         # Walk the top-level atoms to moov (ffmpeg writes it after mdat) and
         # look for a DVCPRO50/HD sample description tag in its first 64 KiB.
         # While a capture is still being written there is no moov yet.
@@ -520,14 +545,14 @@ class StorageManager:
                     if kind == b"moov":
                         handle.seek(offset)
                         moov = handle.read(min(atom_size, 64 * 1024))
-                        for tag, channels in MOV_DIF_TAG_CHANNELS.items():
+                        for tag, profile in MOV_DIF_TAG_PROFILES.items():
                             if tag in moov:
-                                return channels
-                        return 1
+                                return profile
+                        return None
                     offset += atom_size
         except OSError:
             pass
-        return 1
+        return None
 
     @staticmethod
     def _run_ffmpeg_progress(

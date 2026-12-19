@@ -84,7 +84,8 @@ for name, size, rate, audio, profile, tag, frame_rate in cases:
     assert video["r_frame_rate"] == frame_rate, (name, video)
     if audio:
         assert any(s["codec_type"] == "audio" for s in streams), (name, streams)
-    assert StorageManager._mov_dif_channels(mov) == 4, name
+    # The forced tag alone tells the profile back (rates, MP4 deinterlace).
+    assert StorageManager.capture_dif_profile(mov) == profile, name
 
     # Raw capture keeps the bytes and is recognised from its header.
     raw_capture = tmp / "captures" / f"{name}.dv"
@@ -104,13 +105,14 @@ for name, size, rate, audio, profile, tag, frame_rate in cases:
     assert dims == "320,180", (name, dims)
 
 # MP4 export works for 1080i (deinterlaced) and 720p (progressive, no
-# deinterlacer) and keeps the display aspect.
-for name in ("i50", "p60"):
+# deinterlacer) and keeps the display aspect, from raw .dv and from MOV (the
+# default recording format).
+for name, suffix in (("i50", ".dv"), ("p60", ".dv"), ("i60", ".mov"), ("p50", ".mov")):
     algorithms = []
-    out = storage.convert_capture_to_mp4(tmp / "captures" / f"{name}.dv", ffmpeg_bin="ffmpeg",
+    out = storage.convert_capture_to_mp4(tmp / "captures" / f"{name}{suffix}", ffmpeg_bin="ffmpeg",
                                          nnedi_weights=None, algorithm_callback=algorithms.append)
     assert out is not None and out.stat().st_size > 0, name
-    assert algorithms[0] == ("off" if name == "p60" else "yadif"), (name, algorithms)
+    assert algorithms == (["off"] if name.startswith("p") else ["yadif"]), (name, suffix, algorithms)
     dar = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v", "-show_entries", "stream=display_aspect_ratio",
                           "-of", "csv=p=0", str(out)], capture_output=True, text=True, check=True).stdout.strip()
     assert dar == "16:9", (name, dar)
@@ -125,6 +127,7 @@ assert source.stream_format == STREAM_FORMAT_DV and source.dif_profile == dif.DV
 mov = tmp / "captures" / "dv50.mov"
 subprocess.run(source._recording_mux_command(mov, "ffmpeg"), input=bytes(prepared), check=True)
 assert [s for s in probe(mov) if s["codec_type"] == "video"][0]["codec_tag_string"] == "dv5n"
+assert StorageManager.capture_dif_profile(mov) == dif.DVCPRO50_525
 PY
 
 echo "ok - DVCPRO HD round trip through ffmpeg (MOV tags, preview, thumbnails, MP4)"

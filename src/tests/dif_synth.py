@@ -119,10 +119,12 @@ def packetize(
     An 8-byte empty packet is inserted every ``empty_every`` data packets, as
     cameras do to match the 8000 Hz cycle rate. ``drop`` lists data packet
     indexes to leave out (to provoke incomplete frames). DBC advances by the
-    number of data blocks, as IEC 61883-1 requires.
+    number of data blocks, as IEC 61883-1 requires. FN (fraction number) is 0
+    at every rate: a 480-byte DIF source packet is never split, the faster
+    rates just carry more of them per cycle.
     """
 
-    fn = {1: 0, 2: 1, 4: 2}[blocks_per_packet]
+    fn = 0
     size = blocks_per_packet * dif.CIP_DATA_BLOCK_BYTES
     packets: list[bytes] = []
     dbc = 0

@@ -38,6 +38,8 @@ VS_PACK = 0x60
 # ffmpeg's av_dv_frame_profile() reads the VS pack at this fixed offset
 # (VAUX block 2, pack 9) and takes STYPE from its PC3 byte.
 VS_PACK_OFFSET = 80 * 5 + 48
+# Header, two subcode and three VAUX blocks: everything read_vs_stype() may scan.
+VAUX_END = 6 * DIF_BLOCK_BYTES
 
 STYPE_DV25 = 0x00
 STYPE_DVCPRO50 = 0x04
@@ -193,6 +195,8 @@ def read_vs_stype(buf, offset: int = 0) -> int | None:
         return None
     if buf[pack] == VS_PACK:
         return buf[pack + 3] & 0x1F
+    if offset + VAUX_END > len(buf):
+        return None  # the scan below reads up to the end of VAUX block 2
     # Not where ffmpeg looks; scan the first sequence's three VAUX blocks.
     for block in range(3):
         base = offset + (3 + block) * DIF_BLOCK_BYTES + 3
@@ -204,18 +208,56 @@ def read_vs_stype(buf, offset: int = 0) -> int | None:
 
 
 def profile_at(buf, offset: int = 0) -> DifProfile | None:
-    """Profile of the DIF frame starting at ``offset``; None if too short."""
+    """Profile of the DIF frame starting at ``offset`` from its VS STYPE alone.
 
-    if offset + VS_PACK_OFFSET + 4 > len(buf):
+    None while the VAUX blocks are not all in ``buf``. A multi-channel result
+    is only a claim; next_channel_present() confirms it.
+    """
+
+    if offset + VAUX_END > len(buf):
         return None
     return profile_for(read_vs_stype(buf, offset), bool(buf[offset + 3] & 0x80))
 
 
+def next_channel_present(buf, offset: int, profile: DifProfile) -> bool | None:
+    """True if the header of the next DIF channel sits where ``profile`` puts it.
+
+    ``offset`` is the header block of a channel (0, or 2 for the second 720p
+    half); the next one must be sequence 0 of channel + 1. None while ``buf``
+    is too short to tell.
+    """
+
+    at = offset + profile.channel_bytes
+    if at + 3 > len(buf):
+        return None
+    return is_next_channel_header(buf[offset + 1], buf[at : at + 3])
+
+
+def is_next_channel_header(id1: int, header) -> bool:
+    """True if the 3 ID bytes in ``header`` start sequence 0 of the channel
+    after the one whose header block has ID1 ``id1``."""
+
+    return (
+        len(header) >= 3
+        and header[0] >> 5 == SCT_HEADER
+        and header[1] >> 4 == 0
+        and dif_channel(header[1]) == dif_channel(id1) + 1
+        and header[2] == 0
+    )
+
+
 def unit_bytes_at(buf, offset: int = 0) -> int:
-    """Bytes of the ffmpeg-sized frame unit at ``offset`` (DSF only if short)."""
+    """Bytes of the ffmpeg-sized frame unit at ``offset``.
+
+    Falls back to the DV25 size from the DSF bit while the head is too short
+    to read the VS pack, and when a multi-channel STYPE is not backed by the
+    next channel's header (a damaged STYPE byte in DV25). Never raises.
+    """
 
     profile = profile_at(buf, offset)
-    if profile is not None:
+    if profile is not None and (profile.channels == 1 or next_channel_present(buf, offset, profile) is not False):
+        # Undecided (None) is fine: the next channel lies inside the unit, so
+        # the claim is checked again before a whole unit is used.
         return profile.unit_bytes
     if len(buf) > offset + 3 and buf[offset + 3] & 0x80:
         return DV25_625.frame_bytes
@@ -284,10 +326,10 @@ def classify_dif(buf) -> tuple[DifProfile | None, int]:
             break
         if profile.channels == 1:
             return profile, offset
-        next_channel = offset + profile.channel_bytes
-        if next_channel + 3 > len(buf):
+        present = next_channel_present(buf, offset, profile)
+        if present is None:
             break
-        if buf[next_channel] >> 5 == SCT_HEADER and (buf[next_channel + 1] & 0xFC) == 0x0C:
+        if present:
             return profile, offset
         # STYPE says multi-channel but channel 1 is missing (a damaged first
         # frame, or a stray STYPE byte): try the next frame start.
