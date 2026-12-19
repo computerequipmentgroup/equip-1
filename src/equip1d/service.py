@@ -289,7 +289,10 @@ class Equip1Daemon:
         if self.camera_rec_trigger and not self.camera_trigger.running:
             # Before the monitor spawns dvgrab: advertising the AV/C unit
             # resets the bus, and dvgrab should pick its camera afterwards.
-            await asyncio.to_thread(self.camera_trigger.start)
+            # start() returns after that reset; the lock keeps a UI REC (which
+            # would spawn dvgrab itself) from starting in the meantime.
+            async with self._lock:
+                await asyncio.to_thread(self.camera_trigger.start)
         if self._monitor_task is None:
             self._monitor_task = asyncio.create_task(self._monitor_loop())
 
@@ -304,9 +307,10 @@ class Equip1Daemon:
 
     async def shutdown(self) -> None:
         await self.stop_monitor()
-        await asyncio.to_thread(self.camera_trigger.stop)
         if self.recorder.state.active:
             await asyncio.to_thread(self.recorder.stop)
+        # After the capture is closed: removing the AV/C unit resets the bus.
+        await asyncio.to_thread(self.camera_trigger.stop)
         await self.preview.stop()
         await self.dv.stop()
         await self.publish_state()
@@ -1243,6 +1247,12 @@ class Equip1Daemon:
                 async with self._lock:
                     self._poll_recorder_unlocked()
                     state = self._snapshot_unlocked().to_dict()
+                    if self.camera_rec_trigger and not self.recorder.state.active and self.camera_trigger.needs_setup:
+                        # Advertising resets the bus: only here, under the
+                        # lock and while not recording (see camera_trigger.py).
+                        # After the snapshot, so the trigger's view is current.
+                        await asyncio.to_thread(self.camera_trigger.retry_setup)
+                        state = self._snapshot_unlocked().to_dict()
                 # Keep the shared DV/HDV source claimed whenever a camera is present
                 # (and we are not handing the bus/disk to USB mode), so recording
                 # can start instantly on the already-flowing stream. Also stand

@@ -19,7 +19,11 @@ button press does, and the response is sent before the command is acted on.
 The config ROM entry lives and dies with the local fd: closing it (stop(), a
 crash, process exit) removes the unit directory, so Equip-1 never advertises a
 recorder nobody is listening for. Adding or removing it causes a bus reset,
-which is why the daemon only toggles this while not recording.
+which the kernel runs later from a work item (up to ~2 s after the last
+reset). So every add or remove happens in start(), stop() or retry_setup(),
+which the daemon calls with its lock held and only while not recording, and
+each of them returns only once that bus reset has happened. The listener
+thread itself never adds or removes the unit.
 """
 
 from __future__ import annotations
@@ -47,6 +51,9 @@ from .logging import log
 
 RETRY_SECONDS = 5.0
 POLL_TIMEOUT_SECONDS = 0.25
+# br_work requeues a reset by 2 s when the last one was recent; allow for that
+# plus one more reset from a camera hotplug in between.
+RESET_TIMEOUT_SECONDS = 4.5
 RESCAN_SECONDS = 2.0
 FRAME_LOG_SIZE = 64
 
@@ -131,6 +138,7 @@ class CameraRecTrigger:
         self.on_command = on_command
         self.backend = backend or CdevBackend()
         self.clock = clock
+        self.reset_timeout = RESET_TIMEOUT_SECONDS
         self.target = TapeRecorderTarget(allow_local=allow_local)
         self._status = TargetStatus()
         self._company_id = 0
@@ -141,6 +149,7 @@ class CameraRecTrigger:
         self._remotes: dict[str, TriggerDevice] = {}
         self._last_rescan = 0.0
         self._last_setup_attempt = -RETRY_SECONDS
+        self._last_setup_error: str | None = None
         self._frames: deque[str] = deque(maxlen=FRAME_LOG_SIZE)
         self._snapshot = TriggerSnapshot()
 
@@ -155,12 +164,19 @@ class CameraRecTrigger:
         # current when a frame arrives. The company_id comes from our GUID.
         self._status = replace(status, company_id=self._company_id)
 
+    @property
+    def needs_setup(self) -> bool:
+        """Running but not advertised, and the retry interval has passed."""
+
+        return self.running and self._local is None and self.clock() - self._last_setup_attempt >= RETRY_SECONDS
+
     def start(self) -> bool:
         """Advertise the AV/C unit and start listening. Returns True if live.
 
-        Setup runs synchronously so the descriptor's bus reset happens before
-        the daemon spawns dvgrab. If no FireWire controller is present yet
-        the thread keeps retrying in the background.
+        Setup runs synchronously and returns after the bus reset from the new
+        config ROM, so a caller holding the daemon lock knows no recording or
+        dvgrab start overlaps it. If no FireWire controller is present yet,
+        the daemon retries through retry_setup().
         """
 
         if self.running:
@@ -173,13 +189,25 @@ class CameraRecTrigger:
         self._thread.start()
         return self._local is not None
 
+    def retry_setup(self) -> bool:
+        """Retry advertising after a failed or lost setup; True once live.
+
+        Only the daemon calls this, with its lock held and while not
+        recording, for the same bus-reset reason as start().
+        """
+
+        if self.needs_setup:
+            self._try_setup()
+        return self._local is not None
+
     def stop(self) -> None:
+        """Stop listening and remove the unit; returns after its bus reset."""
+
         self._stop_event.set()
         thread = self._thread
         if thread is not None and thread is not threading.current_thread():
             thread.join(timeout=2.0)
-        if thread is None or not thread.is_alive():
-            self._close_all()
+        self._close_all(wait_reset=True)
         self._thread = None
         with self._lock:
             self._snapshot = TriggerSnapshot(frames=list(self._frames))
@@ -205,21 +233,24 @@ class CameraRecTrigger:
             try:
                 self.step(POLL_TIMEOUT_SECONDS)
             except Exception as exc:  # keep the listener alive; never crash the daemon
+                # Keep the local fd (and the unit) as they are: closing it
+                # would reset the bus, maybe mid-recording. Remote fds are
+                # reopened by the next rescan.
                 log(f"camera REC trigger loop error: {exc}", level="warning")
                 self._set_error(str(exc))
-                self._close_all()
+                self._close_remotes()
                 self._stop_event.wait(1.0)
-        self._close_all()
+        # stop() closes the local fd and waits for the bus reset that causes.
+        self._close_remotes()
 
     def step(self, timeout: float = 0.0) -> None:
         """One loop iteration; public so tests can drive it without a thread."""
 
         if self._local is None:
-            self._try_setup()
-            if self._local is None:
-                if timeout:
-                    self._stop_event.wait(timeout)
-                return
+            # Not advertised: the daemon retries setup under its lock.
+            if timeout:
+                self._stop_event.wait(timeout)
+            return
         now = self.clock()
         if now - self._last_rescan >= RESCAN_SECONDS:
             self._rescan_remotes()
@@ -238,29 +269,40 @@ class CameraRecTrigger:
             self._set_status("waiting", "waiting for recording to stop before advertising")
             return
         local = None
+        open_error: str | None = None
         try:
             for path in self.backend.device_paths():
                 try:
                     device = self.backend.open(path)
-                except OSError:
+                except OSError as exc:
+                    # Permission denied or busy must not read as "no node".
+                    open_error = f"cannot open {path}: {exc.strerror or exc}"
                     continue
                 if device.is_local and local is None:
                     local = device
                 else:
                     device.close()
             if local is None:
-                self._set_status("error", "no local FireWire node (/dev/fw*)")
+                self._setup_failed(open_error or "no local FireWire node (/dev/fw*)")
                 return
             # Listen first, then advertise: dvgrab queries us as soon as the
             # bus reset from the new ROM finishes.
             local.allocate_fcp_command()
+            # Settle the generation so only a reset after the descriptor counts.
+            self._discard_events(local)
+            local.get_info()
+            before = local.generation
             local.add_descriptor(fwcdev.avc_unit_directory())
+            if not self._await_bus_reset(local, before):
+                log(f"camera REC trigger: no bus reset within {self.reset_timeout:.1f} s of advertising", level="warning")
         except OSError as exc:
             if local is not None:
                 local.close()
-            self._set_status("error", f"FireWire setup failed: {exc}")
-            log(f"camera REC trigger setup failed: {exc}", level="warning")
+            self._setup_failed(f"FireWire setup failed: {exc}")
             return
+        self._last_setup_error = None
+        # Open the controllers before the listener thread sees the local fd.
+        self._rescan_remotes(local_path=local.path)
         self._local = local
         guid = self.backend.guid(local)
         # UNIT INFO company_ID: Equip-1 has no OUI of its own, so report the
@@ -273,10 +315,63 @@ class CameraRecTrigger:
             self._snapshot.local_node = f"{local.name} node 0x{local.node_id:04X}"
             self._snapshot.error = None
         log(f"camera REC trigger listening on {local.path} (AV/C tape recorder unit advertised)")
-        self._rescan_remotes()
 
-    def _rescan_remotes(self) -> None:
+    def _setup_failed(self, message: str) -> None:
+        self._set_status("error", message)
+        if message != self._last_setup_error:
+            # Once per distinct cause, not every retry.
+            log(f"camera REC trigger setup failed: {message}", level="warning")
+            self._last_setup_error = message
+
+    def _discard_events(self, device: TriggerDevice) -> None:
+        # Before the unit is advertised nothing is addressed to us as a
+        # recorder: apply resets, release requests, drop the rest.
+        for _ in range(256):
+            event = device.read_event()
+            if event is None:
+                return
+            if isinstance(event, fwcdev.BusResetEvent):
+                device.apply_bus_reset(event)
+            elif isinstance(event, fwcdev.RequestEvent):
+                try:
+                    device.release_request(event.handle)
+                except OSError:
+                    pass
+                if event.offset == fwcdev.FCP_COMMAND_OFFSET:
+                    self._record_frame("drop", event.source_node_id, event.data, "not advertised yet")
+
+    def _await_bus_reset(self, device: TriggerDevice, after_generation: int) -> bool:
+        """Block until ``device`` reports a generation newer than the given one."""
+
+        # Wall clock, not self.clock: the timeout must hold with a test clock.
+        deadline = time.monotonic() + self.reset_timeout
+        while device.generation <= after_generation:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            if self.backend.wait([device], min(remaining, POLL_TIMEOUT_SECONDS)):
+                self._discard_events(device)
+        return True
+
+    def _await_unit_removed(self, path: str, after_generation: int) -> None:
+        # The local fd is closed, so watch the reset on a fresh client.
+        try:
+            probe = self.backend.open(path)
+        except OSError as exc:
+            log(f"camera REC trigger: cannot reopen {path} to wait for the bus reset: {exc}", level="debug")
+            return
+        try:
+            if not self._await_bus_reset(probe, after_generation):
+                log(f"camera REC trigger: no bus reset within {self.reset_timeout:.1f} s of removing the unit", level="warning")
+        except OSError as exc:
+            log(f"camera REC trigger: bus reset wait failed: {exc}", level="debug")
+        finally:
+            probe.close()
+
+    def _rescan_remotes(self, local_path: str | None = None) -> None:
         self._last_rescan = self.clock()
+        if local_path is None and self._local is not None:
+            local_path = self._local.path
         try:
             paths = set(self.backend.device_paths())
         except OSError:
@@ -285,7 +380,7 @@ class CameraRecTrigger:
             if path not in paths:
                 self._remotes.pop(path).close()
         for path in sorted(paths):
-            if path in self._remotes or (self._local is not None and path == self._local.path):
+            if path in self._remotes or path == local_path:
                 continue
             try:
                 device = self.backend.open(path)
@@ -427,14 +522,27 @@ class CameraRecTrigger:
         self._remotes.pop(device.path, None)
         device.close()
 
-    def _close_all(self) -> None:
-        for remote in self._remotes.values():
-            remote.close()
+    def _close_remotes(self) -> None:
+        remotes = list(self._remotes.values())
         self._remotes.clear()
-        if self._local is not None:
+        for remote in remotes:
+            remote.close()
+
+    def _close_all(self, wait_reset: bool = False) -> None:
+        self._close_remotes()
+        local, self._local = self._local, None
+        if local is not None:
+            before: int | None = None
+            if wait_reset:
+                try:
+                    local.get_info()
+                    before = local.generation
+                except OSError:
+                    before = None
             # Closing the fd removes the unit directory (and its bus reset).
-            self._local.close()
-            self._local = None
+            local.close()
+            if before is not None:
+                self._await_unit_removed(local.path, before)
         with self._lock:
             self._snapshot.active = False
 
