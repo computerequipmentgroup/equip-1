@@ -16,6 +16,7 @@ logged for bring-up (see src/docs/camera-rec-trigger.md).
 
 from __future__ import annotations
 
+import threading
 from dataclasses import dataclass
 
 # ---- frame layout ----------------------------------------------------------
@@ -69,13 +70,15 @@ POWER_ON = 0x70
 POWER_OFF = 0x60
 SUBUNIT_INFO_EXTENSION_CODE = 0x07
 
-# Signal modes (Apple IOFireWireAVCConsts.h). The 50 Hz variants set bit 7.
+# SD signal modes (Apple IOFireWireAVCConsts.h). The 50 Hz variants set bit 7.
 SIGNAL_MODE_SD525_60 = 0x00
 SIGNAL_MODE_SD625_50 = 0x80
 SIGNAL_MODE_50_HZ_BIT = 0x80
-# dvgrab and FFmpeg treat 0x10/0x90/0x1A/0x9A from OUTPUT SIGNAL MODE as HDV.
-# Which of them an HDV camera expects from a recorder is not documented in the
-# sources we have; 0x10/0x90 is a guess until a real camera answers it.
+# Apple's header has no HDV codes. dvgrab 3.5 (ieee1394io.cc) and FFmpeg treat
+# 0x10/0x90/0x1A/0x9A from OUTPUT SIGNAL MODE as HDV without naming them, and
+# no source we have says which one a recorder should report for 1080i HDV.
+# 0x10/0x90 is a guess until a real camera answers it; cameras normally set
+# INPUT SIGNAL MODE themselves, and that value is echoed instead.
 SIGNAL_MODE_HDV_60 = 0x10
 SIGNAL_MODE_HDV_50 = 0x90
 HDV_SIGNAL_MODES = (0x10, 0x90, 0x1A, 0x9A)
@@ -176,7 +179,11 @@ def build_response(frame: AvcFrame, response: int, *, opcode: int | None = None,
 
 
 def signal_mode_for_stream(stream_format: str, fifty_hz: bool | None) -> int:
-    """Best signal-mode answer for the live stream when the camera set none."""
+    """Best signal-mode answer for the live stream when the camera set none.
+
+    ``fifty_hz`` comes from the DV DSF bit or the HDV MPEG-2 frame rate;
+    None (not detected yet) answers the 60 Hz code.
+    """
 
     if stream_format == "hdv":
         return SIGNAL_MODE_HDV_50 if fifty_hz else SIGNAL_MODE_HDV_60
@@ -207,6 +214,10 @@ class TapeRecorderTarget:
     pause or stop), the input signal mode it set, a REC/STOP intent reported
     while the daemon catches up, and pending NOTIFY TRANSPORT STATE requests.
     Time is passed in so the grace window is testable.
+
+    Frames arrive on the listener thread, but the daemon reads the transport
+    state from its event loop too, and either side may retire the intent, so
+    the intent is one ``(value, at)`` tuple behind a small lock.
     """
 
     def __init__(self, *, allow_local: bool = False, intent_grace: float = INTENT_GRACE_SECONDS):
@@ -214,20 +225,24 @@ class TapeRecorderTarget:
         self.intent_grace = intent_grace
         self.idle_state = STATE_STOPPED
         self.input_signal_mode: int | None = None
-        self._intent: bool | None = None
-        self._intent_at = 0.0
+        self._intent: tuple[bool, float] | None = None
+        self._intent_lock = threading.Lock()
         # source node -> (original NOTIFY frame, state reported in INTERIM)
         self._notifies: dict[int, tuple[AvcFrame, tuple[int, int]]] = {}
 
     # ---- state --------------------------------------------------------
 
     def effective_recording(self, status: TargetStatus, now: float) -> bool:
-        if self._intent is not None:
-            if self._intent == status.recording or now - self._intent_at >= self.intent_grace:
+        with self._intent_lock:
+            intent = self._intent
+            if intent is None:
+                return status.recording
+            value, at = intent
+            if value == status.recording or now - at >= self.intent_grace:
+                # The daemon caught up (or never will): its state is the truth.
                 self._intent = None
-            else:
-                return self._intent
-        return status.recording
+                return status.recording
+            return value
 
     def transport_state(self, status: TargetStatus, now: float) -> tuple[int, int]:
         return STATE_RECORDING if self.effective_recording(status, now) else self.idle_state
@@ -236,7 +251,12 @@ class TapeRecorderTarget:
         return self.input_signal_mode if self.input_signal_mode is not None else status.signal_mode
 
     def intent_failed(self) -> None:
-        self._intent = None
+        with self._intent_lock:
+            self._intent = None
+
+    def _set_intent(self, value: bool, now: float) -> None:
+        with self._intent_lock:
+            self._intent = (value, now)
 
     def bus_reset(self) -> None:
         # Outstanding notifications do not survive a bus reset (AV/C 4.0 8.3);
@@ -402,8 +422,7 @@ class TapeRecorderTarget:
             if not status.can_record:
                 return Reply(build_response(frame, RESPONSE_REJECTED), note="recorder not ready")
             if apply:
-                self._intent = True
-                self._intent_at = now
+                self._set_intent(True, now)
             return Reply(build_response(frame, RESPONSE_ACCEPTED), action=ACTION_RECORD if apply else None)
         if (frame.opcode == OP_RECORD and mode == RECORD_PAUSE) or (frame.opcode == OP_WIND and mode == WIND_STOP):
             # Canon: pressing REC again stops the recorder "and returns to
@@ -413,8 +432,7 @@ class TapeRecorderTarget:
             if apply:
                 self.idle_state = STATE_RECORD_PAUSE if frame.opcode == OP_RECORD else STATE_STOPPED
                 if recording:
-                    self._intent = False
-                    self._intent_at = now
+                    self._set_intent(False, now)
                     action = ACTION_STOP
             return Reply(build_response(frame, RESPONSE_ACCEPTED), action=action)
         if frame.opcode == OP_WIND and mode in WIND_OTHER_MODES:
