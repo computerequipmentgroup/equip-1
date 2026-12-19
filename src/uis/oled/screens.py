@@ -186,6 +186,9 @@ class RecordingScreen(Screen):
             _center(draw, width, CONTENT_Y + 30, "transfer mode", font_medium)
         else:
             _center(draw, width, CONTENT_Y, "00:00:00", font_big)
+            if (state.get("camera_trigger") or {}).get("active"):
+                # The camera's REC button (DV Control) can start recording.
+                _center(draw, width, CONTENT_Y + 30, "cam REC on", font_medium)
 
 
 class StorageScreen(Screen):

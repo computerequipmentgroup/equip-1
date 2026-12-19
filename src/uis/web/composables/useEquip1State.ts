@@ -187,7 +187,19 @@ const mockState = (): Equip1State => ({
     auto_storage_switch: true,
     hdmi_preview_enabled: true,
     oled_rotate_180: false,
-    recording_format: defaultRecordingFormat
+    recording_format: defaultRecordingFormat,
+    camera_rec_trigger: false
+  },
+  camera_trigger: {
+    enabled: false,
+    active: false,
+    status: 'off',
+    local_node: null,
+    controller: null,
+    last_command: null,
+    last_command_at: null,
+    reported_state: null,
+    error: null
   },
   error: null
 })
@@ -470,6 +482,24 @@ export const useEquip1State = () => {
     return state.value
   }
 
+  const setCameraRecTrigger = async (enabled: boolean) => {
+    const clean = Boolean(enabled)
+    if (mock.value) {
+      if (!state.value) state.value = mockState()
+      state.value = {
+        ...state.value,
+        settings: { ...(state.value.settings || {}), camera_rec_trigger: clean },
+        camera_trigger: { ...(state.value.camera_trigger || {}), enabled: clean, active: clean, status: clean ? 'listening' : 'off' }
+      }
+      return state.value
+    }
+    state.value = await timedFetch<Equip1State>('settings.camera_rec_trigger', `${apiBase}/settings/camera-rec-trigger`, {
+      method: 'POST',
+      body: { enabled: clean }
+    })
+    return state.value
+  }
+
   const setCaptureNaming = async (prefix: string, template: string) => {
     const clean = {
       prefix: String(prefix ?? defaultCaptureNaming.prefix).slice(0, 48),
@@ -538,7 +568,7 @@ export const useEquip1State = () => {
     }
   }
 
-  return { state, connected, error, refresh, command, setLightColors, setLightsEnabled, setLightsBrightness, setRecordingFormat, setConversionSettings, setOledRotate180, setCaptureNaming, connectEvents, syncTime, mock }
+  return { state, connected, error, refresh, command, setLightColors, setLightsEnabled, setLightsBrightness, setRecordingFormat, setConversionSettings, setOledRotate180, setCameraRecTrigger, setCaptureNaming, connectEvents, syncTime, mock }
 }
 
 export const useEquip1System = () => {

@@ -11,6 +11,7 @@ const {
   setRecordingFormat,
   setConversionSettings,
   setOledRotate180,
+  setCameraRecTrigger,
   setCaptureNaming,
   connectEvents,
   mock,
@@ -262,6 +263,15 @@ const recordingFormatOptions = ["dv", "mov", "avi"];
 const oledRotate180 = computed(() =>
   Boolean(deviceSettings.value.oled_rotate_180),
 );
+const cameraRecTrigger = computed(() =>
+  Boolean(deviceSettings.value.camera_rec_trigger),
+);
+const cameraRecTriggerLabel = computed(() => {
+  const trigger = state.value?.camera_trigger || {};
+  if (!cameraRecTrigger.value) return "Off";
+  if (trigger.error) return "Error";
+  return trigger.active ? "Listening" : "Starting";
+});
 const oledFlipLabel = computed(() =>
   oledRotate180.value ? "Buttons left" : "Buttons right",
 );
@@ -558,6 +568,8 @@ const toggleMp4Deinterlace = () =>
     mp4_deinterlace_enabled: !mp4DeinterlaceEnabled.value,
   });
 const toggleOledRotate180 = () => setOledRotate180(!oledRotate180.value);
+const toggleCameraRecTrigger = () =>
+  setCameraRecTrigger(!cameraRecTrigger.value).catch(() => undefined);
 const onLightsBrightnessInput = (event: Event) => {
   const percent = Number((event.target as HTMLInputElement).value);
   if (!Number.isFinite(percent)) return;
@@ -1201,6 +1213,22 @@ onMounted(async () => {
               :aria-pressed="oledRotate180"
               aria-label="Toggle display 180-degree flip"
               @click="toggleOledRotate180"
+            >
+              <span class="switch-knob"></span>
+            </button>
+          </label>
+          <label class="switch-row">
+            <span class="switch-label">
+              Camera REC Trigger (beta): {{ cameraRecTriggerLabel }}
+            </span>
+            <button
+              type="button"
+              class="gloss-switch"
+              :class="{ on: cameraRecTrigger }"
+              :aria-pressed="cameraRecTrigger"
+              aria-label="Toggle recording from the camera's REC button (DV Control)"
+              :disabled="mode === 'recording'"
+              @click="toggleCameraRecTrigger"
             >
               <span class="switch-knob"></span>
             </button>
