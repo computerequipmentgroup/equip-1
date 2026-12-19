@@ -33,7 +33,7 @@ While the trigger is active, the OLED idle screen shows `cam REC on` under the t
 | `controller` | GUID of the camera that sent the last command |
 | `last_command`, `last_command_at` | The last command the camera sent, and when |
 | `reported_state` | What a status poll would be answered right now |
-| `error` | The last error, if any |
+| `error` | The last error, if any. A `/dev/fw*` that cannot be opened is named, for example `cannot open /dev/fw0: Permission denied`, and logged once as a warning |
 
 `GET /api/camera-rec-trigger/frames` returns the last 64 AV/C frames, received (`rx`) and sent (`tx`), in hex. With `log_level = debug`, every frame is also written to the daemon log.
 
@@ -49,7 +49,9 @@ While the trigger is active, the OLED idle screen shows `cam REC on` under the t
      ```
 
      That is spec_id `0x00A02D` (1394TA) and sw_version `0x010001` (AV/C). The kernel adds the CRC, which gives the header `0x0002DD9E`.
-   - Adding the directory forces a bus reset. The daemon therefore does this at start, before dvgrab is spawned, and refuses to toggle the setting while recording.
+   - Adding the directory forces a bus reset, and so does removing it. The kernel does not reset at once: `update_config_roms` hands the new ROM to firewire-ohci, which schedules the reset as delayed work, and `br_work` puts it off by another 2 s if the last reset was less than 2 s ago (likely at boot or right after a camera hotplug).
+   - So every add and remove waits for its reset before returning. After ADD_DESCRIPTOR, the listener reads BUS_RESET events on the local fd until the generation is newer than the one GET_INFO gave just before the ioctl. After closing the local fd, it watches the same thing on a fresh client of the local node. Both give up after 4.5 s with a warning in the log.
+   - Only three calls add or remove the unit: `start()`, `stop()` and `retry_setup()`. The daemon makes all three with its lock held and never while recording: at boot before the monitor loop spawns dvgrab, when the setting is toggled (refused while recording), from the monitor loop when a FireWire controller appears late or the local node was lost, and at shutdown after the capture is closed. A UI, OLED or camera REC therefore cannot start until the reset is over. The listener thread itself never adds or removes the unit; an unexpected error in its loop drops only the camera fds, which the next rescan reopens.
    - The unit directory belongs to that fd. If the listener stops, crashes or the daemon exits, the kernel removes it, so Equip-1 never advertises a recorder that nobody answers for.
 2. **Commands arrive.**
    - Every write to FCP_COMMAND arrives as a `REQUEST2` event. The listener releases it with `SEND_RESPONSE`; for FCP, the kernel has already sent the 1394 write response.
@@ -60,7 +62,7 @@ While the trigger is active, the OLED idle screen shows `cam REC on` under the t
    - A start can take about 2 s while the stream is classified. For up to 3 s, status polls report the state the camera asked for, and after that the daemon's real state.
    - If the start fails (storage full, USB disk mode, a blocking MP4 conversion, no stream), the very next poll gets the truth. The error shows in `camera_trigger.error`.
 
-All of this runs on one OS thread, `fw-avc-target`, with its own fds. It never touches `DvSource`, the dvgrab reader or the recording writer.
+All of this runs on one OS thread, `fw-avc-target`, with its own fds. It never touches `DvSource`, the dvgrab reader or the recording writer. The REC/STOP intent that the thread sets and the daemon's snapshot reads is one `(value, time)` tuple behind a small lock.
 
 ### Keeping dvgrab and dvcont on the camera
 
@@ -115,24 +117,26 @@ When the camera has not set a signal mode, the answer comes from the live stream
 | HDV | `0x10` (**guessed**) | `0x90` (**guessed**) |
 
 - For DV, 50 Hz versus 60 Hz comes from the DSF bit of the first frame (header byte 3, bit 7), which DvSource records once per stream.
-- For HDV, dvgrab and FFmpeg treat `0x10/0x90/0x1A/0x9A` from OUTPUT SIGNAL MODE as HDV. Which of these an HDV camera expects from a *recorder* is not documented in any source available to us. The camera's own CONTROL INPUT SIGNAL MODE always wins.
+- For HDV, it comes from the MPEG-2 sequence header (`00 00 01 B3`, 1440×1080 or 1280×720): `frame_rate_code` 3 (25) or 6 (50) is 50 Hz, anything else 60 Hz. DvSource looks for it with `bytes.find` in at most the first 8 MiB after classification (a header starts every GOP, about every 0.5 s) and never changes the stream. Until it is found, the 60 Hz code is answered.
+- Which code an HDV camera expects from a *recorder* is not documented in any source available to us. Apple's `IOFireWireAVCConsts.h` lists only the SD, SDL, HD and DVCPRO modes. dvgrab 3.5 (`ieee1394io.cc`) and FFmpeg treat `0x10/0x90/0x1A/0x9A` from OUTPUT SIGNAL MODE as HDV without naming them. A review suggested that `0x10/0x90` are HDV1 (720p) and `0x1A/0x9A` HDV2 (1080i) in Apple's header, but that header has no HDV names at all, so the guess stays at `0x10/0x90` until a camera answers. The camera's own CONTROL INPUT SIGNAL MODE always wins.
 
 ## Sources
 
-- **Kernel:** `include/uapi/linux/firewire-cdev.h`, `drivers/firewire/core-cdev.c`, `core-transaction.c` and `core-card.c` at v6.1.
+- **Kernel:** `include/uapi/linux/firewire-cdev.h`, `drivers/firewire/core-cdev.c`, `core-transaction.c`, `core-card.c` and `core-device.c` at v6.1.
+  - Bus reset timing: `fw_core_add_descriptor` / `fw_core_remove_descriptor` → `update_config_roms`; `fw_schedule_bus_reset` and `br_work`, which requeues by `2 * HZ` after a recent reset. Every client of a device gets a BUS_RESET event after a reset, through `fw_device_update` or, when the ROM changed, `fw_device_refresh` → `fw_device_cdev_update`.
   - These were compared with the Radxa `rk-6.1-rkr6.1` kernel. The ABI and FCP handling are identical. The only differences are a backported FCP frame-leak fix in core-cdev and gap-count and bus-reset fixes in core-card.
   - The FCP region is shared (`fw_core_add_address_handler`), handled by `handle_fcp_region_request`. ADD_DESCRIPTOR works only on the local node.
 - **libavc1394 0.5.4:** `avc1394.h`, `avc1394_simple.c`, `avc1394_vcr.c`, `librom1394/rom1394_main.c` (the AV/C node type is `spec_id 0xA02D && sw_version & 0x010000`) and `test/dvcont.c`.
 - **dvgrab 3.5:** `raw1394util.c` (`discoverAVC`), `ieee1394io.cc` (HDV signal-mode check) and `dvgrab.cc` (`-guid` switches to CMP).
 - **libraw1394 2.1.2:** `src/fw.c`, the juju FCP listen region and request release.
-- **Apple IOFireWireAVC:** `IOFireWireAVCTargetSpace.cpp` (UNIT INFO, SUBUNIT INFO, POWER, PLUG INFO and signal-format target answers) and `IOFireWireAVCConsts.h` (signal modes and plug signal formats).
+- **Apple IOFireWireAVC:** `IOFireWireAVCTargetSpace.cpp` (UNIT INFO, SUBUNIT INFO, POWER, PLUG INFO and signal-format target answers) and `IOFireWireAVCConsts.h` (SD/SDL/HD/DVCPRO signal modes and plug signal formats; no HDV signal modes).
 - **Specification:** 1394TA AV/C Digital Interface Command Set General Specification 4.0 (TA 1999026), §8.2–8.3: the 100 ms response deadline, NOT IMPLEMENTED rules, silent broadcast, "already in that state" is ACCEPTED, and a bus reset discards transactions. The Tape Recorder/Player Subunit specification (TA 1998002 / 2004005) could not be obtained; the tape opcodes and operands above come from libavc1394, Apple and dvgrab.
 - **Canon XH-A1s manual, DV Control:** <https://www.manualslib.com/manual/24514/Canon-Xh-A1s.html?page=85>
 - **Windows CE AV/C VCR documentation:** <https://learn.microsoft.com/en-us/previous-versions/windows/embedded/ms896128(v=msdn.10)>
 
 ## Known risks and open questions
 
-- **Bus reset on toggle.** Adding or removing the unit directory resets the bus, which can briefly glitch a live stream. This is why toggling is refused while recording, and why the listener will not advertise mid-recording when it retries after a late-appearing FireWire controller.
+- **Bus reset on toggle.** Adding or removing the unit directory resets the bus, which can briefly glitch a live stream. This is why toggling is refused while recording, why setup is retried only while not recording, and why each add or remove waits for its reset under the daemon lock (see above). If the reset takes longer than 4.5 s, the wait gives up and a recording could in theory start before it; the log then says `no bus reset within 4.5 s`.
 - **CMP / PCR.** juju has no PCR registers, and capture relies on the camera's broadcast channel 63, so PLUG INFO reports no serial-bus plugs.
   - If a camera insists on connecting to an iPCR at `0xFFFFF0000984`, Equip-1 would need PCR emulation, an exclusive ALLOCATE of `0x900`–`0x9FF`.
   - A point-to-point connection could also move the stream off channel 63, which dvgrab listens to.
@@ -144,14 +148,23 @@ When the camera has not set a signal mode, the answer comes from the live stream
 
 ## What still needs a real camera
 
-No camera or FireWire hardware was available while this was written. The tests (`src/tests/test_camera_rec_trigger.sh`) cover the byte-level responder, libavc decoding of our answers, the cdev ABI, the config ROM, and the listener loop against a scripted fake `/dev/fw*` backend. They cannot answer these questions:
+No camera or FireWire hardware was available while this was written. The tests (`src/tests/test_camera_rec_trigger.sh`) cover:
+
+- the byte-level responder and libavc decoding of our answers;
+- the cdev ABI and the config ROM;
+- the listener loop against a scripted fake `/dev/fw*` backend on a simulated bus, where resets arrive late as in the kernel;
+- the daemon end to end with the real listener on that fake bus, with only the recorder, camera probe, storage and dvgrab stubbed: REC reaches `start_recording`, polls report UI-started recordings, storage full is REJECTED, a failed start is reported at once, boot advertises before a REC can start, shutdown closes the capture first, and late setup is retried only while idle;
+- DV and HDV 50 Hz detection in DvSource.
+
+They cannot answer these questions:
 
 - **Does a Canon XH-A1s accept the ROM and the UNIT/SUBUNIT INFO answers at all?**
 - **What exact command sequence does it send?** RECORD `7D` versus WIND `60` for stop, polling versus NOTIFY, and any MEDIUM INFO (`DA`), TIME CODE (`51`), signal-mode or vendor-dependent queries. These now get NOT IMPLEMENTED; add them from the frame log.
 - **Which HDV signal-mode code does it expect,** and how does it behave with no tape?
 - **Does it try CMP** (PLUG INFO, iPCR lock)?
 - **Do the juju and VT6315N local-loopback answers to dvgrab's own discovery queries work as described above?**
-- **Does the stream survive the descriptor's bus reset?**
+- **Does the stream survive the descriptor's bus reset,** and does the VT6315N deliver that reset within the 4.5 s wait? Look for `no bus reset within` in the log.
+- **Is 50 Hz HDV detected** on a PAL XH-A1s? `INPUT SIGNAL MODE` status should answer `90` a second or so after the stream starts.
 - **Does it work on an HV20/HV30?** These consumer models may not have DV Control at all.
 - **Sony and Panasonic variants.**
 
