@@ -144,6 +144,10 @@ class DvSource:
         self._latest_recording_datetime = None
         self._latest_timecode = None
         self._stream_format: StreamFormat = STREAM_FORMAT_UNKNOWN
+        # DSF bit of the first DV frame (True = 625/50), read once per stream
+        # at classification time for status answers such as the camera REC
+        # trigger's signal mode. Never touched on the per-chunk path.
+        self._dv_dsf_50: bool | None = None
         self._format_probe = bytearray()
         # Sniff a small accumulated window before falling back to DV. This keeps
         # short first reads from permanently misclassifying native HDV/MPEG-TS as
@@ -174,6 +178,12 @@ class DvSource:
     @property
     def stream_format(self) -> StreamFormat:
         return self._stream_format
+
+    @property
+    def dv_is_50hz(self) -> bool | None:
+        if self._stream_format != STREAM_FORMAT_DV:
+            return None
+        return self._dv_dsf_50
 
     @property
     def capture_extension(self) -> str:
@@ -377,6 +387,8 @@ class DvSource:
                 return b""
             chunk = bytes(self._format_probe)
             self._format_probe.clear()
+            if self._stream_format == STREAM_FORMAT_DV and len(chunk) > 3:
+                self._dv_dsf_50 = bool(chunk[3] & 0x80)
         if self._stream_format == STREAM_FORMAT_HDV:
             return chunk
 

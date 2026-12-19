@@ -18,6 +18,9 @@ RECORDING_FORMAT_OPTIONS = ("dv", "mov", "avi")
 MP4_QUALITY_DEFAULT = "high"
 MP4_DEINTERLACE_DEFAULT = False
 MP4_QUALITY_OPTIONS = ("small", "balanced", "high", "max")
+# Camera-triggered recording (AV/C tape recorder target) stays off until it
+# has been verified on a real camera; see docs/camera-rec-trigger.md.
+CAMERA_REC_TRIGGER_DEFAULT = False
 
 
 class Equip1Settings:
@@ -186,6 +189,17 @@ class Equip1Settings:
 
     def save_mp4_deinterlace(self, enabled: bool) -> None:
         self.save_value("recording", "mp4_deinterlace", _format_bool(enabled))
+
+    def load_camera_rec_trigger(self) -> bool:
+        return self.get_bool(
+            "recording",
+            "camera_rec_trigger",
+            CAMERA_REC_TRIGGER_DEFAULT,
+            env="EQUIP1_CAMERA_REC_TRIGGER",
+        )
+
+    def save_camera_rec_trigger(self, enabled: bool) -> None:
+        self.save_value("recording", "camera_rec_trigger", _format_bool(enabled))
 
     def save_value(self, section: str, option: str, value: str) -> None:
         parser = self._read()

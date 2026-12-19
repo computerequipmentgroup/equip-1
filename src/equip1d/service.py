@@ -11,7 +11,9 @@ from pathlib import Path
 from typing import Any
 
 from . import perf
+from .avc import TargetStatus, signal_mode_for_stream
 from .camera import FireWireCameraDetector
+from .camera_trigger import CameraRecTrigger
 from .deck import DeckCommand, DeckControlError, DvcontDeckController
 from .dvmetadata import stamp_file_from_dv_recording_date
 from .dvsource import DvSource, STREAM_FORMAT_UNKNOWN
@@ -19,6 +21,7 @@ from .events import EventBus
 from .logging import debug_enabled, log
 from .models import (
     CameraState,
+    CameraTriggerState,
     CaptureNamingState,
     ConversionState,
     DaemonState,
@@ -239,6 +242,10 @@ class Equip1Daemon:
             "hdmi", "enabled", True, env="EQUIP1_HDMI_PREVIEW_ENABLED"
         )
         self.oled_rotate_180 = self.settings.get_bool("ui", "oled_rotate_180", False, env="EQUIP1_OLED_ROTATE_180")
+        # Camera-triggered recording runs on its own thread with its own
+        # /dev/fw* fds; it only reaches the recorder through start/stop below.
+        self.camera_rec_trigger = self.settings.load_camera_rec_trigger()
+        self.camera_trigger = CameraRecTrigger(self._on_camera_trigger_command)
         self._conversion_active = False
         self._conversion_progress_percent = 0
         self._conversion_source: str | None = None
@@ -279,6 +286,10 @@ class Equip1Daemon:
     async def start_monitor(self) -> None:
         self._loop = asyncio.get_running_loop()
         self._cleanup_stale_usb_storage_state()
+        if self.camera_rec_trigger and not self.camera_trigger.running:
+            # Before the monitor spawns dvgrab: advertising the AV/C unit
+            # resets the bus, and dvgrab should pick its camera afterwards.
+            await asyncio.to_thread(self.camera_trigger.start)
         if self._monitor_task is None:
             self._monitor_task = asyncio.create_task(self._monitor_loop())
 
@@ -293,6 +304,7 @@ class Equip1Daemon:
 
     async def shutdown(self) -> None:
         await self.stop_monitor()
+        await asyncio.to_thread(self.camera_trigger.stop)
         if self.recorder.state.active:
             await asyncio.to_thread(self.recorder.stop)
         await self.preview.stop()
@@ -825,6 +837,78 @@ class Equip1Daemon:
         await asyncio.to_thread(self._save_oled_rotate_180)
         await self.events.publish({"type": "state", "state": state})
         return state
+
+    async def set_camera_rec_trigger(self, enabled: Any) -> dict[str, Any]:
+        next_enabled = _coerce_bool(enabled)
+        async with self._lock:
+            self._poll_recorder_unlocked()
+            if next_enabled != self.camera_rec_trigger and self.recorder.state.active:
+                # Adding or removing the config ROM unit resets the bus.
+                raise CommandError("Stop recording before changing camera REC trigger")
+            self.camera_rec_trigger = next_enabled
+            if next_enabled and not self.camera_trigger.running:
+                await asyncio.to_thread(self.camera_trigger.start)
+            elif not next_enabled and self.camera_trigger.running:
+                await asyncio.to_thread(self.camera_trigger.stop)
+            state = self._snapshot_unlocked().to_dict()
+        await asyncio.to_thread(self._save_camera_rec_trigger)
+        await self.events.publish({"type": "state", "state": state})
+        return state
+
+    def camera_trigger_frames(self) -> dict[str, Any]:
+        snap = self.camera_trigger.snapshot()
+        return {"enabled": self.camera_rec_trigger, "active": snap.active, "status": snap.status, "frames": snap.frames}
+
+    def _on_camera_trigger_command(self, action: str):
+        # Called on the fw-avc-target thread after the AV/C response is sent.
+        loop = self._loop
+        if loop is None or not loop.is_running():
+            raise RuntimeError("daemon event loop is not running")
+        return asyncio.run_coroutine_threadsafe(self._camera_trigger_command(action), loop)
+
+    async def _camera_trigger_command(self, action: str) -> None:
+        self._debug_log(f"camera REC trigger action={action}")
+        try:
+            if action == "record":
+                await self.start_recording()
+            elif action == "stop":
+                await self.stop_recording()
+        except Exception as exc:
+            if isinstance(exc, CommandError) and str(exc) == "Already recording":
+                return
+            log(f"Camera REC trigger {action} failed: {exc}", level="warning")
+            self.camera_trigger.intent_failed(f"{action}: {exc}")
+            await self.publish_state()
+
+    def _save_camera_rec_trigger(self) -> None:
+        try:
+            self.settings.save_camera_rec_trigger(self.camera_rec_trigger)
+        except OSError as exc:
+            self._debug_log(f"could not save settings to {self.settings.path}: {exc}")
+
+    def _camera_trigger_state_unlocked(self, mode: str, recording_active: bool) -> CameraTriggerState:
+        # Hand the listener thread a fresh, immutable view of the recorder so
+        # status polls are answered truthfully (recording vs stopped).
+        self.camera_trigger.update_status(
+            TargetStatus(
+                recording=recording_active,
+                can_record=mode not in {"mounting", "usb_transfer", "storage_full", "converting"},
+                signal_mode=signal_mode_for_stream(self.dv.stream_format, self.dv.dv_is_50hz),
+                stream_format=self.dv.stream_format,
+            )
+        )
+        snap = self.camera_trigger.snapshot()
+        return CameraTriggerState(
+            enabled=self.camera_rec_trigger,
+            active=snap.active,
+            status=snap.status if self.camera_rec_trigger else "off",
+            local_node=snap.local_node,
+            controller=snap.controller,
+            last_command=snap.last_command,
+            last_command_at=snap.last_command_at,
+            reported_state=snap.reported_state,
+            error=snap.error,
+        )
 
     async def set_light_color(self, payload: Any) -> dict[str, Any]:
         colors = _coerce_colors(payload, self._lights_count)
@@ -1422,7 +1506,9 @@ class Equip1Daemon:
                 hdmi_preview_enabled=self.hdmi_preview_enabled,
                 oled_rotate_180=self.oled_rotate_180,
                 recording_format=self.recording_format,
+                camera_rec_trigger=self.camera_rec_trigger,
             ),
+            camera_trigger=self._camera_trigger_state_unlocked(mode, recording_active),
             error=self.error,
         )
         perf.log_elapsed("daemon.snapshot_unlocked", started)

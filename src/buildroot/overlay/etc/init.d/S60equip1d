@@ -13,6 +13,7 @@ if [ -r /etc/equip1/settings-env.sh ]; then
     equip1_ini_default EQUIP1_DV_NORMALIZE_DIF recording normalize_dif_headers 1
     equip1_ini_default EQUIP1_AUTO_STORAGE_SWITCH recording auto_storage_switch 1
     equip1_ini_default EQUIP1_AUTO_STORAGE_COOLDOWN_SECONDS recording auto_storage_cooldown_seconds 5
+    equip1_ini_default EQUIP1_CAMERA_REC_TRIGGER recording camera_rec_trigger 0
     equip1_ini_default EQUIP1_HOST network host 0.0.0.0
     equip1_ini_default EQUIP1_PORT network port 80
     equip1_ini_default EQUIP1_WIFI_MODE network wifi_mode ap

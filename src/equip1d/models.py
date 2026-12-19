@@ -7,6 +7,7 @@ from typing import Literal
 from .settings import (
     AUTO_CONVERT_MP4_DEFAULT,
     AUTO_CONVERT_MP4_MODE_DEFAULT,
+    CAMERA_REC_TRIGGER_DEFAULT,
     CAPTURE_FILENAME_PREFIX_DEFAULT,
     CAPTURE_FILENAME_TEMPLATE_DEFAULT,
     LIGHTS_BRIGHTNESS_DEFAULT,
@@ -143,6 +144,23 @@ class SettingsState:
     hdmi_preview_enabled: bool = True
     oled_rotate_180: bool = False
     recording_format: str = RECORDING_FORMAT_DEFAULT
+    camera_rec_trigger: bool = CAMERA_REC_TRIGGER_DEFAULT
+
+
+@dataclass
+class CameraTriggerState:
+    # Camera-triggered recording: Equip-1 answering as an AV/C tape recorder.
+    # enabled is the saved setting; active means the config ROM unit is
+    # advertised and the FCP listener is up.
+    enabled: bool = CAMERA_REC_TRIGGER_DEFAULT
+    active: bool = False
+    status: str = "off"
+    local_node: str | None = None
+    controller: str | None = None
+    last_command: str | None = None
+    last_command_at: str | None = None
+    reported_state: str | None = None
+    error: str | None = None
 
 
 @dataclass
@@ -158,6 +176,7 @@ class DaemonState:
     capture_naming: CaptureNamingState = field(default_factory=CaptureNamingState)
     conversion: ConversionState = field(default_factory=ConversionState)
     settings: SettingsState = field(default_factory=SettingsState)
+    camera_trigger: CameraTriggerState = field(default_factory=CameraTriggerState)
     error: ErrorState | None = None
     updated_at: str = field(default_factory=utc_now_iso)
 

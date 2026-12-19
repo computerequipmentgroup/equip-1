@@ -173,6 +173,20 @@ async def set_oled_rotation(payload: dict) -> dict:
     return await daemon.set_oled_rotate_180(payload.get("rotate_180", payload.get("enabled")))
 
 
+@app.post("/api/settings/camera-rec-trigger")
+async def set_camera_rec_trigger(payload: dict) -> dict:
+    try:
+        return await daemon.set_camera_rec_trigger(payload.get("enabled"))
+    except CommandError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@app.get("/api/camera-rec-trigger/frames")
+async def get_camera_rec_trigger_frames() -> dict:
+    # Bring-up aid: the last AV/C frames exchanged with the camera.
+    return daemon.camera_trigger_frames()
+
+
 @app.post("/api/settings/lights")
 async def set_lights_settings(payload: dict) -> dict:
     if "enabled" in payload:
