@@ -1,0 +1,197 @@
+From: xwillorg <fwillen@gmail.com>
+Subject: [PATCH] dv: receive DVCPRO50 and DVCPRO HD streams
+
+libiec61883 only accepted isochronous DV packets of exactly 8 + 480 bytes
+and framed 120000/144000-byte frames. DVCPRO50 (SMPTE 314M) sends two and
+DVCPRO HD (SMPTE 370M) four 480-byte data blocks per packet (968 / 1928
+bytes, IEC 61883-2 / SMPTE 396M), so every such packet was dropped, and the
+receive buffer was too small to hold them in the first place.
+
+- size the receive buffer for 4 data blocks per packet
+- accept packets with 1, 2 or 4 data blocks and pass each block to the
+  framer, as before for 1 block
+- in the frame buffer, place each DIF sequence by channel number
+  (FSC | !FSP << 1) and emit frames of channels x 10/12 x 12000 bytes;
+  the channel count follows the blocks per packet, so 25 Mb/s DV keeps
+  channel 0 and frames exactly as before
+- grow the frame buffer to 576000 bytes and refuse writes past its end
+  for damaged block numbers
+
+Signed-off-by: xwillorg <fwillen@gmail.com>
+---
+--- a/src/iec61883-private.h
++++ b/src/iec61883-private.h
+@@ -269,16 +269,24 @@
+ 	int synch;
+ 	int speed;
+ 	unsigned int total_dropped;
++	/* Data blocks in the last non-empty received packet: 1 for 25 Mb/s DV,
++	   2 for DVCPRO50, 4 for DVCPRO HD (IEC 61883-2, SMPTE 396M). */
++	int recv_blocks;
+ };
++
++/* Largest DIF frame: DVCPRO HD 50 Hz, 4 channels x 12 sequences x 12000 bytes
++   (SMPTE 370M). DV25 uses the first 120000/144000 bytes as before. */
++#define IEC61883_DV_FB_MAX_FRAME (4 * 12 * 150 * 80)
+ 
+ struct iec61883_dv_fb {
+ 	iec61883_dv_t dv;
+-	unsigned char data[480*300];
++	unsigned char data[IEC61883_DV_FB_MAX_FRAME];
+ 	int len;
+ 	iec61883_dv_fb_recv_t put_data;
+ 	void *callback_data;
+ 	int ff;
+ 	unsigned int total_incomplete;
++	int channels;	/* DIF channels of the frame being collected: 1, 2 or 4 */
+ };
+ 
+ 
+--- a/src/dv.c
++++ b/src/dv.c
+@@ -33,6 +33,9 @@
+ #include <assert.h>
+ 
+ #define DIF_BLOCK_SIZE 480
++/* DVCPRO50 sends 2 and DVCPRO HD 4 data blocks per isochronous packet. */
++#define DIF_MAX_BLOCKS_PER_PACKET 4
++#define DIF_SEQUENCE_SIZE (150 * 80)
+ #define DV_CUSTOM_CIP 	/* packetizer and syt generation code from Dan Maas */
+ 
+ iec61883_dv_t
+@@ -98,6 +101,7 @@
+ 	dv->irq_interval = 250;
+ 	dv->synch = 0;
+ 	dv->speed = RAW1394_ISO_SPEED_100;
++	dv->recv_blocks = 1;
+ 
+ 	raw1394_set_userdata (handle, dv);
+ 	
+@@ -212,16 +216,26 @@
+ {
+ 	struct iec61883_dv *dv = raw1394_get_userdata (handle);
+ 	enum raw1394_iso_disposition result = RAW1394_ISO_OK;
++	unsigned int blocks = len > 8 ? (len - 8) / DIF_BLOCK_SIZE : 0;
++	unsigned int i;
+ 	
+ 	assert (dv != NULL);
+ 	dv->total_dropped += dropped;
+ 	
+ 	if (dv->put_data != NULL && /* only if callback registered */
+ 		channel == dv->channel &&    /* only for selected channel */
+-		len == DIF_BLOCK_SIZE + 8)   /* not empty packets */
++		blocks > 0 &&                /* not empty packets */
++		blocks <= DIF_MAX_BLOCKS_PER_PACKET &&
++		len == blocks * DIF_BLOCK_SIZE + 8)
+ 	{
+-		if (dv->put_data (data + 8, DIF_BLOCK_SIZE, dropped, dv->callback_data) < 0)
+-			result = RAW1394_ISO_ERROR;
++		/* 25 Mb/s DV carries one 480-byte data block per packet, DVCPRO50
++		   two and DVCPRO HD four; hand them over one at a time so the
++		   framer sees the same 480-byte units at every rate. */
++		dv->recv_blocks = blocks;
++		for (i = 0; i < blocks && result == RAW1394_ISO_OK; i++)
++			if (dv->put_data (data + 8 + i * DIF_BLOCK_SIZE, DIF_BLOCK_SIZE,
++					i == 0 ? dropped : 0, dv->callback_data) < 0)
++				result = RAW1394_ISO_ERROR;
+ 	}
+ 	if (result == RAW1394_ISO_OK && dropped)
+ 		result = RAW1394_ISO_DEFER;
+@@ -235,10 +249,11 @@
+ 	int result = 0;
+ 	
+ 	assert (dv != NULL);
++	/* Room for DVCPRO HD packets; the kernel cuts off what does not fit. */
+ 	result = raw1394_iso_recv_init (dv->handle, 
+ 		dv_recv_handler,
+ 		dv->buffer_packets, 
+-		DIF_BLOCK_SIZE + 8,
++		DIF_MAX_BLOCKS_PER_PACKET * DIF_BLOCK_SIZE + 8,
+ 		channel,
+ 		RAW1394_DMA_PACKET_PER_BUFFER,
+ 		dv->irq_interval);
+@@ -289,13 +304,23 @@
+ 	int section_type = data[0] >> 5; /* section type is in bits 5 - 7 */
+ 	int dif_sequence = data[1] >> 4; /* dif sequence number is in bits 4 - 7 */
+ 	int dif_block = data[2];
++	int channels;
++	int channel = 0;
++	int offset = -1;
+ 	
+ 	assert (fb != NULL);
++	/* DVCPRO50 / DVCPRO HD frames are 2 / 4 DIF channels sent one after
++	   another (SMPTE 314M, 370M); the packet size tells how many. The channel
++	   number is FSC | !FSP << 1 in ID1. 25 Mb/s DV stays on channel 0, so its
++	   framing is exactly as before. */
++	channels = fb->dv->recv_blocks;
++	if (channels > 1)
++		channel = ((data[1] >> 3) & 1) | ((~data[1] >> 1) & 2);
+ 	/* test for start of frame */
+-	if (section_type == 0 && dif_sequence == 0) {
++	if (section_type == 0 && dif_sequence == 0 && channel == 0) {
+ 		/* if not waiting for the first frame */
+ 		if (fb->ff == 0) {
+-			int total = ((fb->data[3] & 0x80) == 0 ? 250 : 300) * 480;
++			int total = fb->channels * ((fb->data[3] & 0x80) == 0 ? 250 : 300) * 480;
+ 			if (fb->len != total)
+ 				fb->total_incomplete++;
+ 			result = fb->put_data (fb->data, total, fb->len == total, 
+@@ -305,34 +330,41 @@
+ 			/* no longer waiting for first frame */
+ 			fb->ff = 0;
+ 		}
++		fb->channels = channels;
+ 	} 
+ 	/* if not the first frame */
+-	if (fb->ff == 0 && dif_sequence < 12) {
+-		unsigned char *p = fb->data + dif_sequence * 150 * 80;
+-		fb->len += len;
++	if (fb->ff == 0 && dif_sequence < 12 && channel < fb->channels) {
++		/* channel 0 header of this frame is in place: its DSF bit gives
++		   the sequences per channel */
++		int sequences = (fb->data[3] & 0x80) == 0 ? 10 : 12;
++		int base = (channel * sequences + dif_sequence) * DIF_SEQUENCE_SIZE;
+ 		switch ( section_type ) {
+ 			case 0:    /* 1 Header block */
+-				memcpy( p, data, len );
++				offset = base;
+ 				break;
+ 			case 1:    /* 2 Subcode blocks */
+ 				if (dif_block < 2)
+-					memcpy( p + ( 1 + dif_block ) * 80, data, len );
++					offset = base + ( 1 + dif_block ) * 80;
+ 				break;
+ 			case 2:    /* 3 VAUX blocks */
+ 				if (dif_block < 3)
+-					memcpy( p + ( 3 + dif_block ) * 80, data, len );
++					offset = base + ( 3 + dif_block ) * 80;
+ 				break;
+ 			case 3:    /* 9 Audio blocks interleaved with video */
+ 				if (dif_block < 9)
+-					memcpy( p + ( 6 + dif_block * 16 ) * 80, data, len );
++					offset = base + ( 6 + dif_block * 16 ) * 80;
+ 				break;
+ 			case 4:    /* 135 Video blocks interleaved with audio */
+ 				if (dif_block < 135)
+-					memcpy( p + ( 7 + ( dif_block / 15 ) + dif_block ) * 80, data, len );
++					offset = base + ( 7 + ( dif_block / 15 ) + dif_block ) * 80;
+ 				break;
+ 			default:
+ 				break;
+ 		}
++		fb->len += len;
++		/* a damaged block number must not write past the frame buffer */
++		if (offset >= 0 && offset + len <= (int) sizeof (fb->data))
++			memcpy( fb->data + offset, data, len );
+ 	}
+ 		
+ 	return result;
+@@ -354,6 +386,8 @@
+ 	memset (fb->data, 0, sizeof (fb->data));
+ 	fb->len = 0; /* tracks the bytes collected to determine if frame complete */
+ 	fb->ff = 1;  /* indicates waiting for the start of frame */
++	fb->channels = 1;
++	fb->total_incomplete = 0;
+ 	fb->put_data = put_data;
+ 	fb->callback_data = callback_data;
+ 	fb->dv = iec61883_dv_recv_init (handle, dv_fb_recv, (void *)fb );
