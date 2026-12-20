@@ -51,8 +51,10 @@ build_and_stage_aic8800() {
     local firmware_dest
     local cross_compile
 
-    kernel_dir="$(find "${BUILD_DIR}" -maxdepth 1 -type d -name 'linux-*' ! -name 'linux-headers-*' | head -1)"
-    if [ -z "${kernel_dir}" ]; then
+    # The configured kernel is the linux-* tree with include/config/auto.conf;
+    # a plain linux-* glob also matches linux-firmware-*, in find's order.
+    kernel_dir="$(dirname "$(dirname "$(dirname "$(ls -d "${BUILD_DIR}"/linux-*/include/config/auto.conf 2>/dev/null | head -1)")")")"
+    if [ ! -f "${kernel_dir}/include/config/auto.conf" ]; then
         echo "ERROR: Could not find built kernel tree under ${BUILD_DIR}"
         return 1
     fi
