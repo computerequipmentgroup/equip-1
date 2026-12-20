@@ -120,3 +120,6 @@ BR2_PACKAGE_HOST_DOSFSTOOLS=y
 BR2_PACKAGE_HOST_GENIMAGE=y
 BR2_PACKAGE_HOST_MTOOLS=y
 BR2_PACKAGE_HOST_KMOD_XZ=y
+
+# Patches for Buildroot packages (applied after Buildroot's own), e.g. dropbear.
+BR2_GLOBAL_PATCH_DIR="$(BR2_EXTERNAL_EQUIP1_PATH)/patches"

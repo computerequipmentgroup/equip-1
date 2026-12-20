@@ -1,0 +1,51 @@
+From: Equip-1 <noreply@c-e.group>
+Subject: [PATCH] scp: rename the local cleantext() so it does not clash with dbutil.h
+
+Buildroot 2025.02.x's 0001-scp-fix-build-with-gcc-14.x.patch includes dbutil.h
+in scp.c. Dropbear 2026.95 declares a non-static cleantext() there while scp.c
+keeps its own static copy:
+
+  src/scp.c:113:13: error: static declaration of 'cleantext' follows non-static declaration
+
+Drop this patch once Buildroot fixes it upstream.
+---
+--- a/src/scp.c
++++ b/src/scp.c
+@@ -110,7 +110,7 @@
+  * characters) into clean text.
+  * Only ascii (7 bit) characters are allowed.
+  * Set allow_whitespace to allow \n and \t. */
+-static void cleantext(char* dirtytext, int allow_whitespace) {
++static void scp_cleantext(char* dirtytext, int allow_whitespace) {
+ 
+ 	unsigned int i, j;
+ 	unsigned char c;
+@@ -1167,7 +1167,7 @@
+ 
+ 		if (buf[0] == '\01' || buf[0] == '\02') {
+ 			if (iamremote == 0) {
+-				cleantext(buf + 1, 1);
++				scp_cleantext(buf + 1, 1);
+ 				(void) atomicio(vwrite, STDERR_FILENO,
+ 				    buf + 1, strlen(buf + 1));
+ 			}
+@@ -1448,7 +1448,7 @@
+ 		*cp = '\0';
+ 
+ 		if (!iamremote) {
+-			cleantext(rbuf, 1);
++			scp_cleantext(rbuf, 1);
+ 			(void) atomicio(vwrite, STDERR_FILENO, rbuf, strlen(rbuf));
+ 		}
+ 		++errs;
+@@ -1482,8 +1482,8 @@
+ 	va_start(ap, fmt);
+ 	vsnprintf(buf, sizeof(buf), fmt, ap);
+ 	va_end(ap);
+-	cleantext(buf, 1);
+-	/* 0x01 marks a non-fatal error, so must be added after cleantext() */
++	scp_cleantext(buf, 1);
++	/* 0x01 marks a non-fatal error, so must be added after scp_cleantext() */
+ 	fprintf(fp, "%cscp: %s\n", 0x01, buf);
+ 	(void) fflush(fp);
+ 

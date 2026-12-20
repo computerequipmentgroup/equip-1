@@ -133,3 +133,6 @@ BR2_PACKAGE_HOST_GENIMAGE=y
 # genimage builds the factory EQUIP1 FAT volume (data.vfat) with mkdosfs/mcopy.
 BR2_PACKAGE_HOST_DOSFSTOOLS=y
 BR2_PACKAGE_HOST_MTOOLS=y
+
+# Patches for Buildroot packages (applied after Buildroot's own), e.g. dropbear.
+BR2_GLOBAL_PATCH_DIR="$(BR2_EXTERNAL_EQUIP1_PATH)/patches"
