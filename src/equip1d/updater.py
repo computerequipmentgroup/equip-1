@@ -19,12 +19,13 @@ from .settings import Equip1Settings
 
 
 def _version_key(tag: str) -> tuple[int, ...] | None:
-    """v1.2.3 -> (1, 2, 3, 1, 0); v1.2.3-rc4 -> (1, 2, 3, 0, 4)."""
-    match = re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)(?:-rc(\d+))?", tag.strip())
+    """v1.2.3-beta.1 < v1.2.3-rc1 < v1.2.3; e.g. v1.2.3-rc4 -> (1, 2, 3, 1, 4)."""
+    match = re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)(?:-(beta|rc)\.?(\d+))?", tag.strip())
     if not match:
         return None
-    major, minor, patch, rc = match.groups()
-    return (int(major), int(minor), int(patch), 0 if rc else 1, int(rc or 0))
+    major, minor, patch, stage, number = match.groups()
+    rank = {"beta": 0, "rc": 1, None: 2}[stage]
+    return (int(major), int(minor), int(patch), rank, int(number or 0))
 
 
 class UpdateError(RuntimeError):
@@ -360,7 +361,7 @@ class AppUpdater:
         if current_tag.removeprefix("v") == latest.tag.removeprefix("v"):
             return False
         current_key, latest_key = _version_key(current_tag), _version_key(latest.tag)
-        # Only offer newer releases, so a pre-release (v0.3.0-rc1) is never
+        # Only offer newer releases, so a pre-release (v0.3.0-beta.1) is never
         # "updated" back to the older latest release. Unparseable tags keep
         # the old behaviour: any other tag is an update.
         if current_key is None or latest_key is None:

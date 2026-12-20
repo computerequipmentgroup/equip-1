@@ -15,6 +15,11 @@ assert avail("v0.3.0-rc1", "v0.3.0") is True
 assert avail("v0.3.0-rc1", "v0.3.0-rc2") is True
 assert avail("v0.3.0", "v0.3.0-rc2") is False
 assert avail("v0.3.0", "0.3.0") is False
+assert avail("v0.3.0-beta.1", "v0.2.0") is False
+assert avail("v0.3.0-beta.1", "v0.3.0-beta.2") is True
+assert avail("v0.3.0-beta.2", "v0.3.0-rc1") is True
+assert avail("v0.3.0-rc1", "v0.3.0-beta.9") is False
+assert avail("v0.3.0-beta.1", "v0.3.0") is True
 assert avail("dev", "v0.2.0") is True
 PY
 echo "ok - updater only offers newer releases"
