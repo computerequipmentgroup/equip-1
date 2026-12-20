@@ -49,7 +49,9 @@ On the appliance image, `S60equip1d` runs the same module from `/opt/equip1`.
 | `GET` | `/api/network/wifi/scan` | Best-effort scan for visible SSIDs, including AP-mode scan via `iw ... ap-force` where supported |
 | `POST` | `/api/network/wifi` | Save client Wi-Fi `ssid`/`password`, switch from AP to client mode, and restart networking |
 | `POST` | `/api/network/ap` | Switch back to Equip-1 access-point mode and restart networking |
-| `GET` | `/api/captures` | Capture files and thumbnail/download URLs |
+| `GET` | `/api/captures` | Capture files and thumbnail/download URLs; each row has `starred`. `?starred=true` returns starred clips only |
+| `PUT` | `/api/captures/{name}/star` | Star a clip (its whole take: the original and its `.mp4` share one `<stem>.star` mark). Returns `{"name", "starred": true}` |
+| `DELETE` | `/api/captures/{name}/star` | Unstar a clip. `404` for an unknown capture, `409` while `mounting`/`usb_transfer` |
 | `GET` | `/api/captures/{name}/download` | Download a capture file by safe basename |
 | `GET` | `/api/captures/{name}/thumbnail` | Download generated JPG thumbnail |
 | `GET` | `/api/preview.mjpg` | Browser MJPEG preview stream |
@@ -72,6 +74,7 @@ On the appliance image, `S60equip1d` runs the same module from `/opt/equip1`.
 | `POST` | `/api/commands/deck-stop` | Send AV/C stop command |
 | `POST` | `/api/commands/deck-rewind` | Send AV/C rewind command |
 | `POST` | `/api/commands/deck-fast-forward` | Send AV/C fast-forward command |
+| `POST` | `/api/commands/toggle-star` | Toggle the star of the clip being recorded, else of the clip recorded last (OLED up/down while recording); a no-op if there is none. Returns state |
 | `POST` | `/api/commands/clear-error` | Clear current error and republish state |
 | `POST` | `/api/commands/usb-storage-start` | Stop capture/preview and export `/data` over USB-C |
 | `POST` | `/api/commands/usb-storage-stop` | Stop USB-C mass-storage mode and remount `/data` |
@@ -88,6 +91,16 @@ The Wi-Fi setup flow is intentionally skippable: devices default to AP mode for 
 `state.tape_follow` reports [follow the camera's tape](follow-camera-tape.md): `enabled` (the setting), `status` (`off`, `no_camera`, `notify`, `poll`, `unsupported`, `error`), `tape_state` (`record`, `record_pause`, `play`, `wind`, `stop`, `load_medium`, `no_camera`, `unknown`), `following` (the current recording was started by the tape and stops with it), `device`, `transactions` (AV/C queries sent since enabling) and `detail` (fallback reason or last error).
 
 `state.settings.prerecord_seconds` is the requested pre-record length. `state.prerecord` reports the live buffer: `effective_seconds`, `clamped` (RAM-limited), measured `byte_rate`, `buffered_bytes`/`buffered_seconds`, `ram_cap_bytes`, and `last_seconds`/`last_bytes` of the pre-roll written into the current or last recording.
+
+`state.recording.starred` is the star of the clip being recorded; `state.recording.last_filename` / `last_starred` describe the clip stopped most recently (in memory only, cleared by a storage switch, a reboot, or deleting that clip). Star changes publish a `captures` event (from the patched cache, no folder rescan) and a `state` event. Design: [clip-stars.md](clip-stars.md).
+
+Example star calls (`PUT /api/captures/{name}/star`, `DELETE /api/captures/{name}/star`):
+
+```sh
+curl -X PUT    http://10.42.0.1/api/captures/capture_20261220_101500.mov/star
+curl -X DELETE http://10.42.0.1/api/captures/capture_20261220_101500.mov/star
+curl 'http://10.42.0.1/api/captures?starred=true'
+```
 
 `state.power` is optional PiSugar battery status. When `pisugar-server` is reachable at `/tmp/pisugar-server.sock`, `state.power.available` is `true` and `battery_percent` is populated for the OLED header indicator. Non-PiSugar builds or missing batteries report `available=false`.
 

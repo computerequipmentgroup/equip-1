@@ -33,7 +33,7 @@ The OLED app polls `/api/state` at `ui.state_fetch_interval` and keeps a fallbac
 
 Current screen order in `OledApp`:
 
-1. `RecordingScreen` — record/stop, elapsed time, storage minutes.
+1. `RecordingScreen` — record/stop, elapsed time, storage minutes. While recording, up or down stars/unstars the clip being recorded (up/down cannot navigate while recording, so nothing else changes); a small star next to `REC ●` shows it. When idle, a star after `RECORD` means the clip just recorded is starred.
 2. `NetworkScreen` — AP/client/offline network details.
 3. `UsbTransferScreen` — USB-C mass-storage mode controls.
 4. `StorageScreen` — device kind, capacity, manual USB/SD switching.
@@ -94,6 +94,8 @@ Important files:
 - state resync every 3 seconds;
 - captures resync every 10 seconds;
 - command calls refresh state after completion.
+
+Each capture row has a star toggle (☆/★) at the right, and a "★ Starred only (n)" button above the list filters to starred clips. Starring flips the clip and its MP4 together, updates the row at once, and reverts if the daemon refuses (for example while USB disk mode is active).
 
 Mock mode simulates recording growth, capture completion, thumbnails, and basic command errors entirely in the browser.
 

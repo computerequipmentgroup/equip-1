@@ -10,6 +10,7 @@ This directory is the source-code documentation hub for Equip-1 / Firehat.
 - [DVCPRO HD over FireWire](dvcpro-hd.md) — 100 Mb/s DIF capture: our dvgrab fork, format notes, known receiver limits, what is verified and the hardware test plan.
 - [Pre-record](prerecord.md) — the RAM ring buffer that makes a recording start N seconds before REC: alignment, hand-over, memory limits, and hardware test plan.
 - [Storage, captures, and USB modes](storage-captures-usb.md) — `/data/captures`, removable storage switching, USB-C mass-storage mode, and capture metadata.
+- [Clip stars](clip-stars.md) — starring/favoriting clips: `<stem>.star` marks, crash safety, OLED button, API.
 - [Camera REC trigger](camera-rec-trigger.md) — start/stop recording from the camera's REC button (DV Control): AV/C tape recorder target, protocol notes, and hardware test plan.
 - [MP4 export options](mp4-export.md) — post-recording sidecar export flow, OLED labels, quality presets, and settings/API values.
 - [Follow the camera's tape](follow-camera-tape.md) — record while the camera's tape records: AV/C TRANSPORT STATE NOTIFY/poll, debounce, ownership, hardware test plan.

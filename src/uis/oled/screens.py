@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import random
 import time
 from typing import Any
@@ -49,6 +50,24 @@ def _center(draw, width: int, y: int, text: str, font, fill: int = 255) -> None:
 def _right(draw, width: int, y: int, text: str, font, fill: int = 255) -> None:
     bbox = draw.textbbox((0, 0), text, font=font)
     draw.text((width - (bbox[2] - bbox[0]), y), text, font=font, fill=fill)
+
+
+STAR_SIZE = 10
+
+
+def _draw_star(draw, x: int, y: int, size: int = STAR_SIZE, fill: int = 255) -> None:
+    """Filled five-point star in the box (x, y)-(x+size, y+size). Drawn as a
+    polygon because the bitmap DOS fonts have no star glyph."""
+    cx = x + size / 2
+    cy = y + size / 2
+    outer = size / 2
+    inner = outer * 0.45
+    points = []
+    for index in range(10):
+        radius = outer if index % 2 == 0 else inner
+        angle = -math.pi / 2 + index * math.pi / 5
+        points.append((round(cx + radius * math.cos(angle)), round(cy + radius * math.sin(angle))))
+    draw.polygon(points, fill=fill)
 
 
 def _storage_device_label(storage: dict[str, Any]) -> str:
@@ -140,6 +159,8 @@ class RecordingScreen(Screen):
             dot_y = rec_bbox[1] + ((rec_bbox[3] - rec_bbox[1]) - dot_size) // 2
             if int(time.time() * 2) % 2:
                 draw.ellipse((dot_x, dot_y, dot_x + dot_size - 1, dot_y + dot_size - 1), fill=255)
+            if recording.get("starred"):
+                _draw_star(draw, dot_x + dot_size + 5, rec_bbox[1] + ((rec_bbox[3] - rec_bbox[1]) - STAR_SIZE) // 2)
             draw_minutes_status()
             time_text = hhmmss(recording.get("elapsed_seconds"))
             blink_time = bool(context.get("stop_recording_pending")) and int(time.monotonic() * 4) % 2 == 0
@@ -165,6 +186,10 @@ class RecordingScreen(Screen):
             return
 
         draw.text((0, HEADER_Y), "RECORD", font=font_medium, fill=255)
+        if recording.get("last_starred"):
+            # The clip just recorded is starred.
+            title_bbox = draw.textbbox((0, HEADER_Y), "RECORD", font=font_medium)
+            _draw_star(draw, title_bbox[2] + 4, title_bbox[1] + ((title_bbox[3] - title_bbox[1]) - STAR_SIZE) // 2)
         draw_minutes_status()
 
         if mode == "offline":

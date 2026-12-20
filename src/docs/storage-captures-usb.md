@@ -65,12 +65,15 @@ Before exporting, the daemon stops recording if needed, stops preview, stops the
   "path": "/data/captures/capture_20260710_121314.mov",
   "size_bytes": 12345678,
   "modified_at": 1783685594.0,
+  "starred": false,
   "download_url": "/api/captures/capture_20260710_121314.mov/download",
   "thumbnail_url": "/api/captures/capture_20260710_121314.mov/thumbnail"
 }
 ```
 
 Only regular files with capture extensions are listed: `.dv`, `.dif`, `.m2t`, `.mts`, `.ts`, `.avi`, `.mov`, `.mp4`, `.mkv`. Downloads and thumbnails are resolved by basename only to avoid path traversal.
+
+`starred` is true when a `<stem>.star` file sits next to the clip (see [clip-stars.md](clip-stars.md)); it is read from the same directory listing, so it costs no extra file access per clip.
 
 ## Thumbnails
 

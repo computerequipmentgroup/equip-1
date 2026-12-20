@@ -34,7 +34,7 @@ grep -q 'Preparing preview' src/uis/web/pages/index.vue || fail "web UI must sho
 grep -q 'ensureWatchTarget' src/uis/web/pages/index.vue || fail "web UI must prepare an MP4 before playing captures"
 grep -q 'Create conversion' src/uis/web/pages/index.vue || fail "web UI must expose conversion creation action"
 grep -q '/conversion' src/uis/web/composables/useEquip1State.ts || fail "web composable must call conversion endpoint"
-grep -q '_is_temporary_capture_path' src/equip1d/storage.py || fail "backend capture listing must filter conversion temp files"
+grep -q '_is_ignored_capture_path' src/equip1d/storage.py || fail "backend capture listing must filter conversion temp files"
 python3 - <<'PY'
 from pathlib import Path
 from tempfile import TemporaryDirectory

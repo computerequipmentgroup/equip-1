@@ -57,6 +57,10 @@ class CommandError(RuntimeError):
     pass
 
 
+class CaptureNotFoundError(CommandError):
+    pass
+
+
 def _coerce_rgb(color: Any) -> list[int] | None:
     """Normalize a client-supplied color into a clamped [r, g, b] list, or
     None when it cannot be interpreted."""
@@ -272,6 +276,11 @@ class Equip1Daemon:
         self._conversion_task: asyncio.Task | None = None
         self._conversion_blocks_recording = True
         self._recording_date_hints: dict[str, datetime] = {}
+        # Name of the clip most recently stopped, so the OLED can show/toggle
+        # its star after recording. Not persisted: after a reboot the OLED
+        # simply shows no "last clip" star until the next recording.
+        self._last_capture_name: str | None = None
+        self._star_lock = asyncio.Lock()
         self.error: ErrorState | None = None
         weights_path = Path(self.nnedi_weights).expanduser() if self.nnedi_weights else None
         self._debug_log(
@@ -415,6 +424,7 @@ class Equip1Daemon:
                 thumbnail_prefix = self.recorder.state.filename
                 if thumbnail_prefix is not None:
                     recorded_at_hint = self._recording_date_hints.pop(thumbnail_prefix, None)
+                    self._last_capture_name = thumbnail_prefix
                 self._debug_log(f"stop-recording requested filename={thumbnail_prefix} pid={self.recorder.state.pid}")
                 await asyncio.to_thread(self.recorder.stop)
                 self._debug_log(f"recorder stopped filename={thumbnail_prefix}")
@@ -824,10 +834,58 @@ class Equip1Daemon:
         deleted = await asyncio.to_thread(self.storage.delete_capture, str(name or ""), include_related=include_related)
         if not deleted:
             raise CommandError("Capture not found")
+        if self._last_capture_name and self.storage.capture_path(self._last_capture_name) is None:
+            self._last_capture_name = None
         await self._sync_storage("capture deletion")
         self._captures_cache = None
         await self.publish_captures()
         return await self.snapshot()
+
+    def _assert_star_allowed(self) -> None:
+        # Recording is fine (that is the point: star the take while rolling);
+        # only refuse while the data drive is not ours to write.
+        if self._storage_operation_active():
+            raise CommandError("Storage is mounting")
+        if self._usb_transfer_active() or self._usb_storage_starting():
+            raise CommandError("USB disk mode is active")
+
+    async def set_capture_starred(self, name: str, starred: Any) -> dict[str, Any]:
+        self._assert_star_allowed()
+        name = str(name or "")
+        value = await asyncio.to_thread(self.storage.set_starred, name, _coerce_bool(starred))
+        if value is None:
+            raise CaptureNotFoundError("Capture not found")
+        await self._publish_star_change(name, value)
+        return {"name": name, "starred": value}
+
+    async def toggle_current_star(self) -> dict[str, Any]:
+        """Device button: toggle the star of the clip being recorded, else of
+        the clip just recorded. A no-op (not an error) when there is neither,
+        so a stray button press never puts the OLED into an error screen."""
+        self._assert_star_allowed()
+        async with self._star_lock:
+            name = self.recorder.state.filename if self.recorder.state.active else self._last_capture_name
+            if name:
+                starred = not await asyncio.to_thread(self.storage.is_starred, name)
+                value = await asyncio.to_thread(self.storage.set_starred, name, starred)
+                if value is not None:
+                    await self._publish_star_change(name, value, publish_state=False)
+        return await self.publish_state()
+
+    async def _publish_star_change(self, name: str, starred: bool, *, publish_state: bool = True) -> None:
+        # Patch the cached list instead of rescanning the folder: a star only
+        # changes one take, and a rescan of thousands of clips per tap is waste.
+        stem = Path(name).stem
+        if self._captures_cache is not None:
+            _, captures = self._captures_cache
+            for capture in captures:
+                if Path(str(capture.get("name") or "")).stem == stem:
+                    capture["starred"] = starred
+            await self.events.publish({"type": "captures", "captures": [dict(capture) for capture in captures]})
+        else:
+            await self.publish_captures()
+        if publish_state:
+            await self.publish_state()
 
     def _configured_deinterlace_algorithm(self) -> str:
         if not self.mp4_deinterlace:
@@ -1125,6 +1183,7 @@ class Equip1Daemon:
             )
             self._storage_snapshot_cache = None
             self._captures_cache = None
+            self._last_capture_name = None
             if result.returncode != 0:
                 detail = (result.stderr or result.stdout or f"Storage switch to {target} failed").strip()
                 self.error = ErrorState(message="Storage switch failed", detail=detail)
@@ -1604,6 +1663,13 @@ class Equip1Daemon:
                 filesystem_type=snapshot.filesystem_type,
             )
         recording_active = self.recorder.state.active
+        storage_available = transient_mode != "mounting" and not usb_transfer_active
+        recording_starred = bool(
+            storage_available and recording_active and self.recorder.state.filename
+            and self.storage.is_starred(self.recorder.state.filename)
+        )
+        last_capture_name = self._last_capture_name if storage_available else None
+        last_starred = bool(last_capture_name and self.storage.is_starred(last_capture_name))
         if transient_mode == "mounting":
             mode = "mounting"
         elif usb_transfer_active:
@@ -1648,6 +1714,9 @@ class Equip1Daemon:
                 elapsed_seconds=self.recorder.elapsed_seconds(),
                 pid=self.recorder.state.pid,
                 format=self.dv.stream_format if recording_active else "unknown",
+                starred=recording_starred,
+                last_filename=last_capture_name,
+                last_starred=last_starred,
             ),
             storage=storage,
             network=network,

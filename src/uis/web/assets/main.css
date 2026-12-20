@@ -1252,6 +1252,50 @@ button:disabled {
 .capture-row-button > .row-main {
   padding: 0.5rem 0.75rem;
 }
+.capture-row-line {
+  align-items: stretch;
+  display: flex;
+  min-width: 0;
+}
+.capture-row-line > .capture-row-button {
+  flex: 1 1 0;
+  min-width: 0;
+}
+.capture-star,
+.capture-star:hover,
+.capture-star:active {
+  appearance: none;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  color: var(--dim);
+  cursor: pointer;
+  flex: 0 0 3rem;
+  font-size: 1.5rem;
+  line-height: 1;
+  min-height: 0;
+  padding: 0;
+  transform: none;
+}
+.capture-star.starred {
+  color: var(--amber);
+}
+.capture-star:disabled {
+  cursor: not-allowed;
+  opacity: 0.36;
+}
+.capture-filter {
+  display: flex;
+  justify-content: flex-end;
+  margin: 0 !important;
+  max-width: 100% !important;
+  padding: 0 0 0.65rem;
+}
+.capture-page-button.active {
+  border-color: var(--amber);
+  color: var(--amber);
+}
 .capture-menu {
   background: transparent;
   border-top: 1px solid var(--line-soft);

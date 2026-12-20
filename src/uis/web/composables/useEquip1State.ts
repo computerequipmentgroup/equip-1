@@ -100,7 +100,8 @@ const mockCaptureRows = (): CaptureEntry[] => {
       modified_at: now - i * 1800,
       download_url: 'data:text/plain,mock capture',
       watch_url: 'data:video/mp4,',
-      thumbnail_url: mockThumbnail(`capture ${i}`, '#5500ff')
+      thumbnail_url: mockThumbnail(`capture ${i}`, '#5500ff'),
+      starred: i % 6 === 2
     })
     if (i % 4 === 1) {
       rows.push({
@@ -735,5 +736,28 @@ export const useEquip1Captures = () => {
     await load()
   }
 
-  return { captures, error, load, downloadUrl, watchUrl, createSidecar, deleteCapture, mock }
+  // The star belongs to the take: every file sharing the stem (the original
+  // and its MP4) flips together, matching the daemon's <stem>.star mark.
+  const setStarred = async (capture: CaptureEntry, starred: boolean) => {
+    const name = String(capture.name || '')
+    const dot = name.lastIndexOf('.')
+    const stem = dot >= 0 ? name.slice(0, dot) : name
+    const apply = (value: boolean) => {
+      captures.value = captures.value.map((row) => {
+        const rowName = String(row.name || '')
+        const rowDot = rowName.lastIndexOf('.')
+        return (rowDot >= 0 ? rowName.slice(0, rowDot) : rowName) === stem ? { ...row, starred: value } : row
+      })
+    }
+    apply(starred)
+    if (mock.value) return
+    try {
+      await $fetch(`${config.public.apiBase}/captures/${encodeURIComponent(name)}/star`, { method: starred ? 'PUT' : 'DELETE' })
+    } catch (err) {
+      apply(!starred)
+      throw err
+    }
+  }
+
+  return { captures, error, load, downloadUrl, watchUrl, createSidecar, deleteCapture, setStarred, mock }
 }
