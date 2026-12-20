@@ -49,6 +49,11 @@ class RecordingState:
     elapsed_seconds: int = 0
     pid: int | None = None
     format: str = "unknown"
+    # Star of the clip being recorded, and of the clip recorded last (shown
+    # on the OLED; toggled by the up/down buttons while recording).
+    starred: bool = False
+    last_filename: str | None = None
+    last_starred: bool = False
 
 
 @dataclass

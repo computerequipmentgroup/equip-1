@@ -13,7 +13,7 @@ from fastapi.staticfiles import StaticFiles
 
 from . import perf
 from .logging import log
-from .service import CommandError, Equip1Daemon
+from .service import CaptureNotFoundError, CommandError, Equip1Daemon
 from .sysinfo import get_system_stats
 from .updater import AppUpdater, UpdateError
 from .wifi import WifiConfigError, WifiManager
@@ -107,10 +107,11 @@ async def use_access_point() -> dict:
 
 
 @app.get("/api/captures")
-async def get_captures() -> list[dict]:
+async def get_captures(starred: bool = False) -> list[dict]:
     started = time.perf_counter()
     try:
-        return await daemon.list_captures()
+        captures = await daemon.list_captures()
+        return [capture for capture in captures if capture.get("starred")] if starred else captures
     finally:
         perf.log_elapsed("api.captures", started)
 
@@ -215,6 +216,25 @@ async def delete_capture(capture_name: str, related: bool = False) -> dict:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
+async def _set_capture_star(capture_name: str, starred: bool) -> dict:
+    try:
+        return await daemon.set_capture_starred(capture_name, starred)
+    except CaptureNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except CommandError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@app.put("/api/captures/{capture_name}/star")
+async def star_capture(capture_name: str) -> dict:
+    return await _set_capture_star(capture_name, True)
+
+
+@app.delete("/api/captures/{capture_name}/star")
+async def unstar_capture(capture_name: str) -> dict:
+    return await _set_capture_star(capture_name, False)
+
+
 async def _create_capture_conversion(capture_name: str) -> dict:
     try:
         return await daemon.convert_capture_to_mp4(capture_name)
@@ -308,6 +328,14 @@ async def deck_rewind() -> dict:
 async def deck_fast_forward() -> dict:
     try:
         return await daemon.deck_command("fast-forward")
+    except CommandError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@app.post("/api/commands/toggle-star")
+async def toggle_star() -> dict:
+    try:
+        return await daemon.toggle_current_star()
     except CommandError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
