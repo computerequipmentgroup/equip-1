@@ -131,8 +131,12 @@ else
 fi
 
 echo "==> Cloning rkbin (Rockchip firmware blobs)..."
+# Pinned: equip1_defconfig names rk3528_ddr_1056MHz_v1.13.bin, which rkbin
+# replaced with v1.14 on 2026-03-19.
+RKBIN_COMMIT=58f173d311e4762e661e38d67930645f1f64a40c
 if [ ! -d "$HOME/rkbin" ]; then
-    git clone --depth 1 https://github.com/rockchip-linux/rkbin.git "$HOME/rkbin"
+    git clone https://github.com/rockchip-linux/rkbin.git "$HOME/rkbin"
+    git -C "$HOME/rkbin" checkout -q "$RKBIN_COMMIT"
 else
     echo "rkbin already cloned."
 fi

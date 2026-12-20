@@ -1,9 +1,9 @@
 {
   "version": "v0.3.0-rc1",
   "tag": "v0.3.0-rc1",
-  "commit": "84069ced68a1525170aa7dd3941be7e62aa39333",
+  "commit": "835a6216a6cdcd40a4b0f399f79cff2c48a5873a",
   "branch": "rc/v0.3.0",
   "dirty": false,
-  "built_at": "2026-12-20T11:10:21Z",
+  "built_at": "2026-12-20T11:24:55Z",
   "repo": "computerequipmentgroup/equip-1"
 }
