@@ -198,8 +198,11 @@ class StorageManager:
             return "rootfs"
         return "unknown"
 
-    def has_recording_space(self, minimum_minutes: int = 1) -> bool:
-        return self.snapshot().recording_minutes_available >= minimum_minutes
+    def has_recording_space(self, minimum_minutes: int = 1, extra_bytes: int = 0) -> bool:
+        # extra_bytes: data written on top of the live stream at start (the
+        # pre-record buffer), so it must fit in addition to the minimum.
+        free = self.snapshot().free_bytes - max(0, int(extra_bytes))
+        return int(free / max(1, self.recording_bytes_per_minute)) >= minimum_minutes
 
     def list_captures(self) -> list[dict]:
         captures: list[dict] = []

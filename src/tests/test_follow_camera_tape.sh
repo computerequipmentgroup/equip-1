@@ -442,6 +442,7 @@ from equip1d.tape_follow import STATUS_NOTIFY, STATUS_POLL, TapeWatcher
 from tapefakes import PAUSE, PLAY, REC, STOPPED, FakeBackend, FakeCamera
 
 events = []
+requested = []  # requested_at per start: the pre-roll is measured back from it
 
 
 class StubRecorder:
@@ -453,6 +454,7 @@ class StubRecorder:
         self.count += 1
         name = f"clip{self.count}" + kwargs["extension"]
         events.append(("start", name))
+        requested.append(kwargs.get("requested_at"))
         self.state = RecorderProcessState(active=True, filename=name, started_at_monotonic=time.monotonic())
         return self.state
 
@@ -531,6 +533,8 @@ with tempfile.TemporaryDirectory() as tmp:
         # Camera REC -> Equip-1 records; STBY (record pause) -> it stops.
         camera.set_mode(REC)
         await until(lambda: daemon.recorder.state.active, "tape REC to start the recorder")
+        # A tape start is a normal start_recording: pre-record gets its REC moment.
+        assert requested[-1] is not None and requested[-1] <= time.monotonic(), requested
         state = await daemon.snapshot()
         assert state["tape_follow"]["following"] is True, state["tape_follow"]
         assert state["tape_follow"]["tape_state"] == "record"
@@ -573,11 +577,11 @@ with tempfile.TemporaryDirectory() as tmp:
 
         # Refused start (storage full): an error, no ownership, no retry loop.
         events.clear()
-        daemon.storage.has_recording_space = lambda minimum_minutes=1: False
+        daemon.storage.has_recording_space = lambda minimum_minutes=1, extra_bytes=0: False
         camera.set_mode(REC)
         await until(lambda: "Storage full" in (daemon._tape_follow_error or ""), "start failure surfaced")
         assert events == [] and not daemon.tape_follower.following
-        daemon.storage.has_recording_space = lambda minimum_minutes=1: True
+        daemon.storage.has_recording_space = lambda minimum_minutes=1, extra_bytes=0: True
         daemon.error = None
         camera.set_mode(STOPPED)
         await asyncio.sleep(0.05)

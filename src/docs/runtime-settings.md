@@ -33,13 +33,14 @@ The default file is stored in the Buildroot overlay at `src/buildroot/overlay/et
 | `follow_camera_tape_notify` | `EQUIP1_FOLLOW_CAMERA_TAPE_NOTIFY` | Try AV/C NOTIFY first (`true`, default); `false` forces polling, for bring-up |
 | `normalize_dif_headers` | `EQUIP1_DV_NORMALIZE_DIF` | Enable DV/DVCPRO HD DIF header normalization |
 | `recording_format` | `EQUIP1_RECORDING_FORMAT` | Full-quality DV recording container: `mov`, `dv`, or `avi`; default `mov`. DVCPRO HD records `avi` as `mov` (see [DVCPRO HD](dvcpro-hd.md)) |
+| `prerecord_seconds` | `EQUIP1_PRERECORD_SECONDS` | Seconds of stream kept in RAM and written ahead of REC, `0`..`30`, `0` = off; default `10`. Clamped by RAM, see [Pre-record](prerecord.md) |
 | `auto_convert_mp4` | `EQUIP1_AUTO_CONVERT_MP4` | Legacy boolean for completed-capture sidecar `.mp4` conversion; `true` maps to the default `background` mode when no explicit mode is set; default `true` |
 | `auto_convert_mp4_mode` | `EQUIP1_AUTO_CONVERT_MP4_MODE` | Auto-conversion mode: `off`, Blocking (`foreground`), or `background`; default `background` |
 | `mp4_quality` | `EQUIP1_MP4_QUALITY` | MP4 preset: `small`, `balanced`, `high`, or `max`; default `high` |
 | `mp4_deinterlace` | `EQUIP1_MP4_DEINTERLACE` | Apply FFmpeg `nnedi` deinterlacing during MP4 export; default `false` |
 | `nnedi_weights` | `EQUIP1_NNEDI_WEIGHTS` | NNEDI weights file for MP4 deinterlacing, default `/opt/equip1/share/nnedi3_weights.bin` |
 
-DV recordings default to `.mov`, with `.dv` and `.avi` available for users who prefer raw DV or AVI containers. `.mov` and `.avi` use FFmpeg stream copy, preserving the original DV video/audio essence without transcoding. HDV sources still record as native `.m2t`. The MP4 export mode labels on the OLED are `[OFF]`, `[FG]` (blocks the next recording while converting), and `[BG]` (background, allows another recording while converting). MP4 quality still uses `mp4_quality`; lower CRF means higher quality and larger files. The OLED settings screen also exposes `FORMAT [MOV/DV/AVI]` and `MP4 deint [ON/OFF]` for export deinterlacing. On-demand Convert all remains available through the API, but not the OLED settings list. See [MP4 export options](mp4-export.md) for the full export flow and preset table.
+DV recordings default to `.mov`, with `.dv` and `.avi` available for users who prefer raw DV or AVI containers. `.mov` and `.avi` use FFmpeg stream copy, preserving the original DV video/audio essence without transcoding. HDV sources still record as native `.m2t`. The MP4 export mode labels on the OLED are `[OFF]`, `[FG]` (blocks the next recording while converting), and `[BG]` (background, allows another recording while converting). MP4 quality still uses `mp4_quality`; lower CRF means higher quality and larger files. The OLED settings screen also exposes `FORMAT [MOV/DV/AVI]`, `PRE-REC [OFF/5s/10s/20s/30s]`, and `MP4 deint [ON/OFF]` for export deinterlacing. On-demand Convert all remains available through the API, but not the OLED settings list. See [MP4 export options](mp4-export.md) for the full export flow and preset table.
 
 ### `[network]`
 
@@ -120,6 +121,7 @@ Debug logging also enables more verbose performance/debug output in several path
 Use these sparingly:
 
 - `EQUIP1_DV_BUFFERS`, `EQUIP1_DV_PIPE_BYTES`, `EQUIP1_DV_RECORD_QUEUE`, `EQUIP1_DV_PREVIEW_QUEUE` for shared DV/HDV source buffering. DVCPRO HD raises the pipe to at least 4 MiB on its own.
+- `EQUIP1_MEMINFO_PATH` to read the pre-record RAM budget from a file other than `/proc/meminfo` (tests).
 - `EQUIP1_DVGRAB_BIN`, `EQUIP1_DVCONT_BIN`, `EQUIP1_FFMPEG_BIN` to run alternate binaries.
 - `EQUIP1_DVGRAB_DEBUG=1` runs dvgrab with `-debug all`, so its one-time probe and receive-mode lines (CIP DBS/FN/FDF, channel, DVCPRO raw receive, DIF alignment) land in `/var/log/equip1/dvsource-debug.log`.
 - `EQUIP1_WEB_DIR` to serve a different static dashboard directory.

@@ -39,6 +39,14 @@ const isMockEnabled = () => {
 
 const mockThumbnail = (_label: string, _color = '') => 'mock-thumbnail'
 
+const defaultPrerecordSeconds = 10
+const maxPrerecordSeconds = 30
+const normalizePrerecordSeconds = (value: any) => {
+  const seconds = Math.trunc(Number(value))
+  if (!Number.isFinite(seconds)) return defaultPrerecordSeconds
+  return Math.max(0, Math.min(maxPrerecordSeconds, seconds))
+}
+
 const normalizeRecordingFormat = (value: any) => {
   const format = String(value || defaultRecordingFormat).toLowerCase().replace(/^\./, '')
   return ['dv', 'mov', 'avi'].includes(format) ? format : defaultRecordingFormat
@@ -198,7 +206,8 @@ const mockState = (): Equip1State => ({
     oled_rotate_180: false,
     recording_format: defaultRecordingFormat,
     camera_rec_trigger: false,
-    follow_camera_tape: false
+    follow_camera_tape: false,
+    prerecord_seconds: defaultPrerecordSeconds
   },
   camera_trigger: {
     enabled: false,
@@ -464,6 +473,20 @@ export const useEquip1State = () => {
     return state.value
   }
 
+  const setPrerecordSeconds = async (seconds: number) => {
+    const clean = normalizePrerecordSeconds(seconds)
+    if (mock.value) {
+      if (!state.value) state.value = mockState()
+      state.value = { ...state.value, settings: { ...(state.value.settings || {}), prerecord_seconds: clean } }
+      return state.value
+    }
+    state.value = await timedFetch<Equip1State>('settings.prerecord', `${apiBase}/settings/prerecord`, {
+      method: 'POST',
+      body: { seconds: clean }
+    })
+    return state.value
+  }
+
   const setConversionSettings = async (payload: Record<string, any>) => {
     const clean: Record<string, any> = {}
     if ('auto_mp4_mode' in payload) {
@@ -605,7 +628,7 @@ export const useEquip1State = () => {
     }
   }
 
-  return { state, connected, error, refresh, command, setLightColors, setLightsEnabled, setLightsBrightness, setRecordingFormat, setConversionSettings, setOledRotate180, setCameraRecTrigger, setFollowCameraTape, setCaptureNaming, connectEvents, syncTime, mock }
+  return { state, connected, error, refresh, command, setLightColors, setLightsEnabled, setLightsBrightness, setRecordingFormat, setPrerecordSeconds, setConversionSettings, setOledRotate180, setCameraRecTrigger, setFollowCameraTape, setCaptureNaming, connectEvents, syncTime, mock }
 }
 
 export const useEquip1System = () => {

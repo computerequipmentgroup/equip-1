@@ -14,6 +14,7 @@ from .settings import (
     LIGHTS_BRIGHTNESS_DEFAULT,
     MP4_DEINTERLACE_DEFAULT,
     MP4_QUALITY_DEFAULT,
+    PRERECORD_SECONDS_DEFAULT,
     RECORDING_FORMAT_DEFAULT,
 )
 
@@ -151,6 +152,7 @@ class SettingsState:
     recording_format: str = RECORDING_FORMAT_DEFAULT
     camera_rec_trigger: bool = CAMERA_REC_TRIGGER_DEFAULT
     follow_camera_tape: bool = FOLLOW_CAMERA_TAPE_DEFAULT
+    prerecord_seconds: int = PRERECORD_SECONDS_DEFAULT
 
 
 @dataclass
@@ -185,6 +187,22 @@ class TapeFollowState:
 
 
 @dataclass
+class PrerecordState:
+    # Live pre-record buffer status; settings.prerecord_seconds is the request.
+    requested_seconds: int = PRERECORD_SECONDS_DEFAULT
+    effective_seconds: float = 0.0
+    clamped: bool = False
+    byte_rate: int | None = None
+    limit_bytes: int = 0
+    buffered_bytes: int = 0
+    buffered_seconds: float = 0.0
+    ram_cap_bytes: int = 0
+    mem_total_bytes: int | None = None
+    last_seconds: float | None = None
+    last_bytes: int | None = None
+
+
+@dataclass
 class DaemonState:
     mode: RecorderMode
     camera: CameraState
@@ -199,6 +217,7 @@ class DaemonState:
     settings: SettingsState = field(default_factory=SettingsState)
     camera_trigger: CameraTriggerState = field(default_factory=CameraTriggerState)
     tape_follow: TapeFollowState = field(default_factory=TapeFollowState)
+    prerecord: PrerecordState = field(default_factory=PrerecordState)
     error: ErrorState | None = None
     updated_at: str = field(default_factory=utc_now_iso)
 

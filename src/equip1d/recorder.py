@@ -59,6 +59,7 @@ class RecordingTracker:
         filename_stem: str | None = None,
         extension: str | None = None,
         ffmpeg_bin: str = "ffmpeg",
+        requested_at: float | None = None,
     ) -> RecorderProcessState:
         if self.state.active:
             raise RuntimeError("Already recording")
@@ -68,7 +69,7 @@ class RecordingTracker:
             path = self.unique_capture_path(f"capture_{timestamp}", extension=extension)
         else:
             path = self.unique_capture_path(filename_stem, extension=extension)
-        self.source.start_recording(path, ffmpeg_bin=ffmpeg_bin)
+        self.source.start_recording(path, ffmpeg_bin=ffmpeg_bin, requested_at=requested_at)
         self._intent = True
         self.state = RecorderProcessState(
             active=True,

@@ -56,6 +56,7 @@ On the appliance image, `S60equip1d` runs the same module from `/opt/equip1`.
 | `GET` | `/api/stream.mkv` | Live DV or HDV copied into a Matroska stream for VLC/HDMI |
 | `POST` | `/api/time` | Set device clock from browser time only if clock is unset |
 | `POST` | `/api/settings/recording-format` | Set full-quality DV recording container to `mov`, `dv`, or `avi` |
+| `POST` | `/api/settings/prerecord` | Set pre-record seconds (`seconds`, `0`..`30`, `0` = off). See [Pre-record](prerecord.md) |
 | `POST` | `/api/settings/conversion` | Set automatic capture-to-MP4 mode (`off`, Blocking as `foreground`, or `background`), MP4 quality, and MP4 deinterlacing |
 | `POST` | `/api/settings/auto-storage-switch` | Enable/disable idle USB/SD automatic switching |
 | `POST` | `/api/settings/hdmi-preview` | Persist HDMI preview enabled/disabled for the preview watcher |
@@ -85,6 +86,8 @@ The Wi-Fi setup flow is intentionally skippable: devices default to AP mode for 
 `state.camera.format` is `"unknown"`, `"dv"` (DV25 and DVCPRO50), `"dvcprohd"`, or `"hdv"`. It starts as `"unknown"` after a camera appears and changes once the shared `dvgrab` stream emits enough bytes to classify the source. For DIF streams `state.camera.dif_profile` names the profile (for example `"dvcprohd-1080i60"`). DV recordings default to `.mov`, with `.dv` and `.avi` selectable through settings. `.mov`/`.avi` are FFmpeg stream-copy containers, not transcoded MP4 exports. Native HDV/MPEG-TS still records as `.m2t`.
 
 `state.tape_follow` reports [follow the camera's tape](follow-camera-tape.md): `enabled` (the setting), `status` (`off`, `no_camera`, `notify`, `poll`, `unsupported`, `error`), `tape_state` (`record`, `record_pause`, `play`, `wind`, `stop`, `load_medium`, `no_camera`, `unknown`), `following` (the current recording was started by the tape and stops with it), `device`, `transactions` (AV/C queries sent since enabling) and `detail` (fallback reason or last error).
+
+`state.settings.prerecord_seconds` is the requested pre-record length. `state.prerecord` reports the live buffer: `effective_seconds`, `clamped` (RAM-limited), measured `byte_rate`, `buffered_bytes`/`buffered_seconds`, `ram_cap_bytes`, and `last_seconds`/`last_bytes` of the pre-roll written into the current or last recording.
 
 `state.power` is optional PiSugar battery status. When `pisugar-server` is reachable at `/tmp/pisugar-server.sock`, `state.power.available` is `true` and `battery_percent` is populated for the OLED header indicator. Non-PiSugar builds or missing batteries report `available=false`.
 

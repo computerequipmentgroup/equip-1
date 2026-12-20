@@ -578,6 +578,9 @@ button:disabled {
 .actions.three {
   grid-template-columns: repeat(3, minmax(0, 1fr));
 }
+.actions.five {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+}
 .actions.no-top {
   margin-top: 0;
 }
@@ -1613,5 +1616,8 @@ button:disabled {
 @media (max-width: 360px) {
   .actions.three {
     grid-template-columns: 1fr;
+  }
+  .actions.five {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 }
