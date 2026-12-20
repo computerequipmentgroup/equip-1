@@ -16,7 +16,7 @@ Raspberry Pi 5 + PiSugar 3 Plus image:
 xz -T0 -9 -c src/buildroot/output/sdcard.img > src/buildroot/output/equip-1-v0.1.0-pi5-pisugar3plus.img.xz
 ```
 
-`build.sh` expects the `equip1-builder` VM workflow used by this repository. It builds the Nuxt dashboard on the host, stages app sources into the overlay, syncs Buildroot inputs to the VM, runs Buildroot, and writes artifacts under `src/buildroot/output/`.
+`build.sh` expects the `equip1-builder` VM workflow used by this repository, or a Linux build host: `EQUIP1_BUILD_HOST=user@host ./src/buildroot/scripts/build.sh ...` builds over ssh inside the `equip1-buildroot:bookworm` container, with Buildroot 2025.02.x and rkbin cloned under `~/equip1-builder` on that host. It builds the Nuxt dashboard on the host, stages app sources into the overlay, syncs Buildroot inputs to the VM, runs Buildroot, and writes artifacts under `src/buildroot/output/`.
 
 ## Web self-updates
 
