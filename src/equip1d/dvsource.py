@@ -161,6 +161,7 @@ class DvSource:
         # Cleared if a scanner ever raises: metadata is best effort and must
         # never stop the reader thread (and with it the recording).
         self._scan_dif_metadata = True
+        self._misaligned_logged = False
         self._latest_recording_datetime = None
         self._latest_timecode = None
         self._stream_format: StreamFormat = STREAM_FORMAT_UNKNOWN
@@ -236,6 +237,7 @@ class DvSource:
         self._date_scanner = DvRecordingDateScanner()
         self._timecode_scanner = DvTimecodeScanner()
         self._scan_dif_metadata = True
+        self._misaligned_logged = False
         self._latest_recording_datetime = None
         self._latest_timecode = None
         self._stream_format = STREAM_FORMAT_UNKNOWN
@@ -441,6 +443,12 @@ class DvSource:
         scanned = self._timecode_scanner.profile
         if scanned is not None and scanned != self._dif_profile:
             self._on_dif_profile_change(scanned, loop)
+        if self._timecode_scanner.misaligned_units and not self._misaligned_logged:
+            # Diagnostics only: the bytes still go to the recording unchanged.
+            self._misaligned_logged = True
+            message = "DIF frames from dvgrab are no longer frame-aligned (lost isochronous packets?)"
+            loop.call_soon_threadsafe(log, f"dvsource: {message}", "warning")
+            loop.call_soon_threadsafe(self._log, message, True)
 
     def _set_stream_format(
         self,

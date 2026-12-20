@@ -168,13 +168,17 @@ class DvTimecodeScanner:
     """Incrementally parse raw DV bytes from dvgrab stdout for timecode.
 
     It also tracks the DIF profile of the frames it walks (``profile``), so the
-    live source can notice a mid-stream mode change without a second pass.
+    live source can notice a mid-stream mode change without a second pass,
+    and counts units that do not start with a header block
+    (``misaligned_units``): dvgrab writes whole frames, so any such unit means
+    its frame alignment was lost.
     """
 
     def __init__(self) -> None:
         self._buffer = bytearray()
         self.latest: DvTimecode | None = None
         self.profile: dif.DifProfile | None = None
+        self.misaligned_units = 0
         self._candidate: dif.DifProfile | None = None
         self._candidate_frames = 0
 
@@ -185,6 +189,11 @@ class DvTimecodeScanner:
         return found
 
     def _track_profile(self, frame) -> None:
+        if frame[0] >> 5 != dif.SCT_HEADER:
+            # dvgrab's DVCPRO50/HD receiver aligns once at start and does not
+            # resync, so a lost isochronous packet shifts every later frame.
+            self.misaligned_units += 1
+            return
         if dif.read_vs_stype(frame) is None:
             return  # no VS pack (damaged frame): no evidence either way
         profile = dif.profile_at(frame)

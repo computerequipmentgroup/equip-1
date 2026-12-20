@@ -549,4 +549,39 @@ with tempfile.TemporaryDirectory() as tmp:
         assert (camera["dif_profile"], camera["capture_extension"]) == (name, extension), (stream_format, camera)
 PY
 
+PYTHONPATH=src:src/tests python3 - <<'PY' || fail "frames that lost their alignment must be noticed"
+from dif_synth import build_stream
+from equip1d import dif
+from equip1d import dvsource as dvsource_module
+from equip1d.dvmetadata import DvTimecodeScanner
+from equip1d.dvsource import DvSource
+
+class Loop:
+    def call_soon_threadsafe(self, callback, *args):
+        callback(*args)
+
+warnings = []
+dvsource_module.log = lambda message, level="info": warnings.append((level, message))
+for profile in (dif.DV25_525, dif.DVCPRO50_625, dif.DVCPROHD_1080I60, dif.DVCPROHD_720P50):
+    stream = build_stream(profile, 6)
+    scanner = DvTimecodeScanner()
+    scanner.feed(stream)
+    assert scanner.misaligned_units == 0, profile.name
+    warnings.clear()
+    source = DvSource()
+    source._prepare_chunk(stream, Loop())
+    assert not [message for _, message in warnings if "frame-aligned" in message], (profile.name, warnings)
+    # One lost 1920-byte packet in dvgrab's raw receiver shifts every later frame.
+    cut = 2 * profile.frame_bytes + 5000
+    lost = stream[:cut] + stream[cut + 1920:]
+    scanner = DvTimecodeScanner()
+    scanner.feed(lost)
+    assert scanner.misaligned_units > 0, profile.name
+    source = DvSource()
+    for start in range(0, len(lost), 128 * 1024):
+        source._prepare_chunk(lost[start:start + 128 * 1024], Loop())
+    # Logged once, and the bytes still pass.
+    assert [level for level, message in warnings if "frame-aligned" in message] == ["warning"], (profile.name, warnings)
+PY
+
 echo "ok - DVCPRO HD detection, normalizer, mux, scanners and storage"
