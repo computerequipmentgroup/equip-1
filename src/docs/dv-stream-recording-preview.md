@@ -29,8 +29,10 @@ A start command does this:
 2. Probes for a camera.
 3. Checks at least one minute of estimated free capture space.
 4. Ensures the shared source is running and waits briefly for stream format detection.
+   With pre-record on (`prerecord_seconds`, default 10), the free-space check also counts the buffered pre-roll.
 5. Opens `capture_YYYYMMDD_HHMMSS.mov` by default for DV, or `.dv`/`.avi` when selected in settings; native HDV always records as `capture_YYYYMMDD_HHMMSS.m2t` in `/data/captures`. MOV/AVI are FFmpeg stream-copy containers, so the original DV essence is preserved. If the ROCK 2F clock is still unset and the stream is DV, the daemon first tries to use the DV camera datecode from the live stream for that timestamp.
-6. Publishes the updated state, including `camera.format` and `recording.format`.
+6. With pre-record on, writes the last N seconds of the stream (kept in RAM while idle) ahead of the live bytes, starting on a clean DV frame or HDV GOP. See [Pre-record](prerecord.md).
+7. Publishes the updated state, including `camera.format` and `recording.format`.
 
 A stop command closes the recording sink and immediately publishes idle state plus the freshly closed capture list, so LEDs/UI do not wait on slower finalization. In the background the daemon reads the first raw DV frames for embedded camera recording date/time when applicable, stamps the capture file mtime when datecode is present, runs `sync`, republishes captures, then generates JPG thumbnails and republishes captures again.
 
@@ -50,6 +52,7 @@ Recording is the priority path:
 - The `dvgrab` pipe is drained on a dedicated thread, not by the asyncio event loop.
 - Preview queues are bounded and drop the oldest queued chunk if a consumer stalls.
 - Recording has its own writer thread and queue.
+- The pre-record buffer only keeps references to chunks the reader already has (O(1) append). Alignment and the pre-roll write run on the recording writer thread.
 - Browser or HDMI preview can glitch without blocking the FireWire read loop.
 
 ## DIF header normalization

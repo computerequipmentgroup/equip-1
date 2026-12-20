@@ -114,6 +114,7 @@ Common settings live in `/etc/equip1/equip-1.ini` under `[ui]`, with environment
 | `oled_recover_max_delay` | `EQUIP1_OLED_RECOVER_MAX_DELAY` | `15.0` (`20.0` in Pi 5/PiSugar image) |
 | `oled_rotate_180` | `EQUIP1_OLED_ROTATE_180` | `false` |
 | `recording_format` (`[recording]`) | `EQUIP1_RECORDING_FORMAT` | `mov` |
+| `prerecord_seconds` (`[recording]`) | `EQUIP1_PRERECORD_SECONDS` | `10` |
 | `pisugar_enabled` (`[power]`) | `EQUIP1_PISUGAR_ENABLED` | `true` |
 | `pisugar_socket` (`[power]`) | `EQUIP1_PISUGAR_SOCKET` | `/tmp/pisugar-server.sock` |
 | `pisugar_poll_interval` (`[power]`) | `EQUIP1_PISUGAR_POLL_INTERVAL` | `5` |
