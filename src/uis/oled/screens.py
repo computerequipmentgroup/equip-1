@@ -186,6 +186,9 @@ class RecordingScreen(Screen):
             _center(draw, width, CONTENT_Y + 30, "transfer mode", font_medium)
         else:
             _center(draw, width, CONTENT_Y, "00:00:00", font_big)
+            if (state.get("tape_follow") or {}).get("enabled"):
+                # The camera's tape REC starts and stops recording.
+                _center(draw, width, CONTENT_Y + 30, "follows tape", font_medium)
 
 
 class StorageScreen(Screen):

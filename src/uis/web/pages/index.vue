@@ -11,6 +11,7 @@ const {
   setRecordingFormat,
   setConversionSettings,
   setOledRotate180,
+  setFollowCameraTape,
   setCaptureNaming,
   connectEvents,
   mock,
@@ -262,6 +263,27 @@ const recordingFormatOptions = ["dv", "mov", "avi"];
 const oledRotate180 = computed(() =>
   Boolean(deviceSettings.value.oled_rotate_180),
 );
+const followCameraTape = computed(() =>
+  Boolean(deviceSettings.value.follow_camera_tape),
+);
+const followCameraTapeLabel = computed(() => {
+  const tape = state.value?.tape_follow || {};
+  if (!followCameraTape.value) return "Off";
+  if (tape.following) return "Recording with tape";
+  switch (tape.status) {
+    case "notify":
+    case "poll":
+      return "Watching tape";
+    case "no_camera":
+      return "No camera";
+    case "unsupported":
+      return "Camera has no tape state";
+    case "error":
+      return "Camera not answering";
+    default:
+      return "Starting";
+  }
+});
 const oledFlipLabel = computed(() =>
   oledRotate180.value ? "Buttons left" : "Buttons right",
 );
@@ -558,6 +580,8 @@ const toggleMp4Deinterlace = () =>
     mp4_deinterlace_enabled: !mp4DeinterlaceEnabled.value,
   });
 const toggleOledRotate180 = () => setOledRotate180(!oledRotate180.value);
+const toggleFollowCameraTape = () =>
+  setFollowCameraTape(!followCameraTape.value).catch(() => undefined);
 const onLightsBrightnessInput = (event: Event) => {
   const percent = Number((event.target as HTMLInputElement).value);
   if (!Number.isFinite(percent)) return;
@@ -1201,6 +1225,21 @@ onMounted(async () => {
               :aria-pressed="oledRotate180"
               aria-label="Toggle display 180-degree flip"
               @click="toggleOledRotate180"
+            >
+              <span class="switch-knob"></span>
+            </button>
+          </label>
+          <label class="switch-row">
+            <span class="switch-label">
+              Follow Camera Tape: {{ followCameraTapeLabel }}
+            </span>
+            <button
+              type="button"
+              class="gloss-switch"
+              :class="{ on: followCameraTape }"
+              :aria-pressed="followCameraTape"
+              aria-label="Toggle recording whenever the camera's tape records"
+              @click="toggleFollowCameraTape"
             >
               <span class="switch-knob"></span>
             </button>
