@@ -9,9 +9,6 @@ class CameraProbe:
     connected: bool
     device: str | None = None
     name: str | None = None
-    # False when no /dev/fw* exists at all: the FireWire card itself is
-    # missing (PCIe link down, no power, wrong cable), not just the camera.
-    firewire_card: bool = True
 
 
 class FireWireCameraDetector:
@@ -26,7 +23,7 @@ class FireWireCameraDetector:
         # appears as /dev/fw1 or higher.
         camera_devices = [path for path in devices if not path.endswith("fw0")]
         if not camera_devices:
-            return CameraProbe(connected=False, firewire_card=bool(devices))
+            return CameraProbe(connected=False)
         return CameraProbe(
             connected=True,
             device=camera_devices[0],

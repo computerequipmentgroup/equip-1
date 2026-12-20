@@ -35,7 +35,6 @@ const placeholderStatus = computed(() => {
   if (mode.value === 'idle') return 'Acquiring DV signal…'
   if (mode.value === 'usb_transfer') return 'USB disk mode is active'
   if (mode.value === 'mounting') return 'Mounting storage…'
-  if (mode.value === 'no_camera' && state.value?.camera?.firewire_card === false) return 'No FireWire card detected (check cable and power)'
   if (mode.value === 'no_camera') return 'No DV/HDV camera detected'
   return 'Camera offline'
 })

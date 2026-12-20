@@ -1706,7 +1706,6 @@ class Equip1Daemon:
                 format=self.dv.stream_format if probe.connected else "unknown",
                 dif_profile=dif_profile.name if probe.connected and dif_profile is not None else None,
                 capture_extension=capture_extension,
-                firewire_card=getattr(probe, "firewire_card", True),
             ),
             recording=RecordingState(
                 active=recording_active,

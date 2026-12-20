@@ -8,7 +8,7 @@ On the Pi 5, FFC pin 13 is PCIE_PWR_EN, and Linux cannot switch it. The Pi firmw
 brcm-pcie 1000110000.pcie: link down
 ```
 
-with no `/dev/fw*`. The OLED and web UI then say "no FireWire card" instead of "no camera".
+with no `/dev/fw*`, so the device shows "No cam" even with a camera plugged in.
 
 ## Check it
 
