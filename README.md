@@ -16,6 +16,7 @@ Community: [discord.gg/wpXmcb5mvK](https://discord.gg/wpXmcb5mvK)
 - One-button DV/HDV capture from FireWire camcorders.
 - On-device OLED/buttons UI + web based controls.
 - Web UI controls for recording, video preview, file management and conversion settings.
+- Star the keepers: tap ☆ on a clip in the web UI (or press up/down on the device while recording) and filter to starred clips only. Stars are `<clip>.star` files next to the clips, so they show up on a computer too.
 - Full-quality `.mov`, `.dv`, `.avi`, or native HDV `.m2t` recordings.
 - On-demand or automatic MP4 conversions for easy previewing and sharing.
 - Optional MP4 deinterlacing for cleaner playback from interlaced DV sources.

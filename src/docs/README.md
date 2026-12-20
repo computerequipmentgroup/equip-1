@@ -8,6 +8,7 @@ This directory is the source-code documentation hub for Equip-1 / Firehat.
 - [Daemon and HTTP API](daemon-api.md) — `src/equip1d/`, state model, commands, streaming endpoints, and WebSocket events.
 - [DV/HDV stream, recording, and preview](dv-stream-recording-preview.md) — the single shared FireWire capture path used by recording, browser preview, and HDMI/VLC output.
 - [Storage, captures, and USB modes](storage-captures-usb.md) — `/data/captures`, removable storage switching, USB-C mass-storage mode, and capture metadata.
+- [Clip stars](clip-stars.md) — starring/favoriting clips: `<stem>.star` marks, crash safety, OLED button, API.
 - [MP4 export options](mp4-export.md) — post-recording sidecar export flow, OLED labels, quality presets, and settings/API values.
 - [User interfaces](uis.md) — OLED/buttons UI, browser dashboard, local designer, and static web build.
 - [Runtime settings](runtime-settings.md) — `/etc/equip1/equip-1.ini` sections and important environment overrides.
