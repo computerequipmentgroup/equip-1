@@ -11,6 +11,7 @@ import time
 
 from .dvmetadata import DvRecordingDateScanner, DvTimecodeScanner
 from .logging import debug_enabled, log, should_log
+from .prerecord import PrerollBuffer, PrerollFlush, memory_budget
 
 
 StreamFormat = str
@@ -153,6 +154,16 @@ class DvSource:
         )
         self._format_event: asyncio.Event | None = None
 
+        # Pre-record ring buffer (see prerecord.py). None means off, so the
+        # reader path is unchanged. The lock only serialises the reader's
+        # append against start_recording's O(1) hand-over.
+        self._preroll: PrerollBuffer | None = None
+        self._preroll_lock = threading.Lock()
+        self._prerecord_seconds = 0
+        self._prerecord_ram = None
+        self._prerecord_clamp_logged = False
+        self._prerecord_last: dict[str, float | int] | None = None
+
     # ---- lifecycle -----------------------------------------------------
 
     @property
@@ -214,6 +225,7 @@ class DvSource:
         self._stream_format = STREAM_FORMAT_UNKNOWN
         self._format_probe.clear()
         self._format_event = asyncio.Event()
+        self.clear_prerecord()
         self._log("starting shared dvgrab DV/HDV source", always=True)
         # Give dvgrab a private pipe we own the read end of, so a blocking thread
         # can drain it independently of the event loop.
@@ -283,6 +295,7 @@ class DvSource:
         # flagging it as a failure. Clear live metadata so snapshots do not show
         # stale tape position while the DV/HDV source is stopped.
         self.stop_recording()
+        self.clear_prerecord()
         self._latest_recording_datetime = None
         self._latest_timecode = None
         self._stream_format = STREAM_FORMAT_UNKNOWN
@@ -344,6 +357,12 @@ class DvSource:
                     )
                     first = False
                 rec = self._rec_queue
+                preroll = self._preroll
+                if rec is None and preroll is not None:
+                    with self._preroll_lock:
+                        rec = self._rec_queue
+                        if rec is None:
+                            preroll.append(chunk, self._stream_format)
                 if rec is not None and self.recording_error is None:
                     # Recording is the priority path: never intentionally drop DV/HDV
                     # bytes. If storage stalls, let the larger recording queue and
@@ -469,6 +488,7 @@ class DvSource:
         if self.recording:
             self.recording_error = "DV/HDV source stopped while recording"
             self.stop_recording()
+        self.clear_prerecord()
         self._latest_recording_datetime = None
         self._latest_timecode = None
         self._stream_format = STREAM_FORMAT_UNKNOWN
@@ -497,12 +517,18 @@ class DvSource:
 
     # ---- recording sink ------------------------------------------------
 
-    def start_recording(self, path: Path, ffmpeg_bin: str = "ffmpeg") -> None:
+    def start_recording(
+        self, path: Path, ffmpeg_bin: str = "ffmpeg", requested_at: float | None = None
+    ) -> None:
         """Open ``path`` and route the live DV/HDV stream into it. Fast + sync.
 
         Raw `.dv`/`.m2t` captures are written directly. `.mov` and `.avi` DV
         captures are stream-copied through ffmpeg into a container, preserving
         the original DV video/audio essence without transcoding.
+
+        With pre-record on, the buffered pre-roll is queued ahead of the live
+        chunks; ``requested_at`` (monotonic, default now) is the REC moment the
+        pre-roll is measured back from.
         """
         if self.recording:
             raise RuntimeError("Already recording")
@@ -520,13 +546,22 @@ class DvSource:
         self._rec_path = path
         self._rec_proc = None
         self._rec_handle = self._open_recording_sink(path, ffmpeg_bin)
-        rec_queue: queue.Queue[bytes | None] = queue.Queue(maxsize=self._rec_maxsize)
+        rec_queue: queue.Queue[bytes | PrerollFlush | None] = queue.Queue(maxsize=self._rec_maxsize)
         self._rec_thread = threading.Thread(
             target=self._recording_writer, args=(rec_queue, self._rec_handle), daemon=True
         )
         self._rec_thread.start()
-        # Publish last so the read loop never sees a half-initialised sink.
-        self._rec_queue = rec_queue
+        self._prerecord_last = None
+        # Publish last so the read loop never sees a half-initialised sink. The
+        # pre-roll swap and the publish happen under the reader's lock: every
+        # chunk lands either in the pre-roll (before) or the live queue (after),
+        # never both and never neither.
+        with self._preroll_lock:
+            preroll = self._preroll
+            flush = preroll.take(requested_at if requested_at is not None else now) if preroll else None
+            if flush is not None:
+                rec_queue.put_nowait(flush)
+            self._rec_queue = rec_queue
 
     def _open_recording_sink(self, path: Path, ffmpeg_bin: str):
         suffix = path.suffix.lower()
@@ -659,14 +694,88 @@ class DvSource:
             item = rec_queue.get()
             if item is None:
                 return
-            try:
-                handle.write(item)
+            if isinstance(item, PrerollFlush):
+                # Alignment/trim runs here, off the reader and the event loop.
+                pieces = item.aligned()
                 with self._rec_stats_lock:
-                    self._rec_bytes_written += len(item)
-                    self._rec_last_write_at = time.monotonic()
+                    self._rec_bytes_queued += item.written_bytes
+                self._prerecord_last = {
+                    "bytes": item.written_bytes,
+                    "seconds": round(item.written_seconds, 2),
+                }
+            else:
+                pieces = (item,)
+            try:
+                for piece in pieces:
+                    handle.write(piece)
+                    with self._rec_stats_lock:
+                        self._rec_bytes_written += len(piece)
+                        self._rec_last_write_at = time.monotonic()
             except OSError as exc:
                 self.recording_error = f"recording write failed: {exc}"
                 return
+
+    # ---- pre-record ----------------------------------------------------
+
+    def configure_prerecord(self, seconds: int | float, meminfo_path: str | None = None) -> None:
+        """Set the pre-record length; 0 turns the buffer off and frees it."""
+
+        seconds = max(0.0, float(seconds or 0))
+        budget = memory_budget(meminfo_path)
+        with self._preroll_lock:
+            self._prerecord_seconds = seconds
+            self._prerecord_ram = budget
+            self._prerecord_clamp_logged = False
+            if seconds <= 0:
+                self._preroll = None
+            elif self._preroll is None:
+                self._preroll = PrerollBuffer(
+                    seconds, ram_cap_bytes=budget.cap_bytes, read_size=self._read_size
+                )
+            else:
+                self._preroll.reconfigure(seconds, budget.cap_bytes)
+
+    def clear_prerecord(self) -> None:
+        """Drop buffered pre-roll (camera gone, format change, storage switch)."""
+
+        with self._preroll_lock:
+            if self._preroll is not None:
+                self._preroll.clear()
+
+    def prerecord_buffered_bytes(self) -> int:
+        preroll = self._preroll
+        return preroll.buffered_bytes if preroll is not None else 0
+
+    def prerecord_status(self) -> dict:
+        preroll = self._preroll
+        budget = self._prerecord_ram
+        status = {
+            "requested_seconds": int(self._prerecord_seconds),
+            "effective_seconds": 0.0,
+            "clamped": False,
+            "byte_rate": None,
+            "limit_bytes": 0,
+            "buffered_bytes": 0,
+            "buffered_seconds": 0.0,
+            "ram_cap_bytes": budget.cap_bytes if budget else 0,
+            "mem_total_bytes": budget.total_bytes if budget else None,
+            "last_seconds": (self._prerecord_last or {}).get("seconds"),
+            "last_bytes": (self._prerecord_last or {}).get("bytes"),
+        }
+        if preroll is not None:
+            status.update(preroll.status())
+            status.pop("stream_format", None)
+            if status["clamped"] and not self._prerecord_clamp_logged:
+                self._prerecord_clamp_logged = True
+                log(
+                    f"pre-record clamped to {status['effective_seconds']}s of "
+                    f"{status['requested_seconds']}s requested: "
+                    f"{status['byte_rate']} B/s exceeds the {status['ram_cap_bytes']} byte RAM budget",
+                    level="warning",
+                )
+            elif not status["clamped"]:
+                self._prerecord_clamp_logged = False
+        return status
 
     # ---- logging -------------------------------------------------------
 
