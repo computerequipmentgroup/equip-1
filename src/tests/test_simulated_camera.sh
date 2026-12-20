@@ -9,7 +9,7 @@
 #   ffmpeg cannot make);
 # - /dev/fw*: the scripted backend in src/tests/fwfakes.py, driven by a
 #   virtual Canon XH-A1s (src/tests/sim/virtual_camera.py) that also answers
-#   the camera probe;
+#   the camera probe and, for tape follow, its tape's TRANSPORT STATE;
 # - storage: the capture dir is a temp dir; "full" is a patched snapshot.
 # With uv, the FastAPI app is served too and /api/state and the REC/STOP
 # commands go over HTTP.
@@ -74,7 +74,18 @@ from equip1d import dif
 from equip1d.camera_trigger import CameraRecTrigger
 from equip1d.service import Equip1Daemon
 from equip1d.storage import StorageManager
-from virtual_camera import INPUT_PLUG_SIGNAL_FORMAT, INPUT_SIGNAL_MODE, RECORD, TRANSPORT_STATE, WIND_STOP, VirtualCanon
+from equip1d.tape_follow import TapeWatcher
+from virtual_camera import (
+    INPUT_PLUG_SIGNAL_FORMAT,
+    INPUT_SIGNAL_MODE,
+    RECORD,
+    TAPE_RECORD,
+    TAPE_RECORD_PAUSE,
+    TRANSPORT_STATE,
+    WIND_STOP,
+    TapeBackend,
+    VirtualCanon,
+)
 
 try:
     import uvicorn
@@ -208,6 +219,7 @@ async def main():
     daemon = api.daemon if api is not None else Equip1Daemon.from_env()
     daemon.camera.probe = camera.probe
     daemon.camera_trigger = CameraRecTrigger(daemon._on_camera_trigger_command, backend=camera.backend, clock=clock)
+    daemon.tape_watcher = TapeWatcher(daemon._on_tape_sample, backend=TapeBackend(camera), idle_backoff=0.05)
     storage_full = False
     real_storage_snapshot = daemon.storage.snapshot
 
@@ -351,6 +363,35 @@ async def main():
         print(f"ok - {name}: {stream_format} {'50' if fifty_hz else '60'} Hz, {capture.suffix}, "
               f"first bytes on disk after {first_bytes:.2f}s, longest write gap {longest_gap:.2f}s")
 
+    # Follow the camera's tape, with the REC trigger still on (a Canon with a
+    # tape in DV Control sends RECORD and reports its tape as recording): tape
+    # REC starts one capture that begins with the pre-roll, STBY ends it.
+    name, feed = CASES[0][:2]
+    await plug(feed, first_unit=3)
+    await daemon.set_follow_camera_tape(True)
+    await until(lambda: daemon.tape_watcher.snapshot().status == "notify", "tape follow NOTIFY armed")
+    await until(lambda: daemon.dv.prerecord_status()["buffered_seconds"] >= 1.5, "pre-record buffer to fill")
+    movs_before = set((tmp / "captures").glob("*.mov"))
+    camera.set_tape(TAPE_RECORD)
+    await until(lambda: daemon.recorder.state.active, "tape REC to start recording")
+    capture = tmp / "captures" / daemon.recorder.state.filename
+    state = await get_state()
+    assert state["tape_follow"]["following"] and state["tape_follow"]["tape_state"] == "record", state["tape_follow"]
+    assert await ask(RECORD) == "09 20 C2 75"  # DV Control too: accepted, no second capture
+    await asyncio.sleep(1.0)
+    camera.set_tape(TAPE_RECORD_PAUSE)
+    await until(lambda: not daemon.recorder.state.active, "tape record pause to stop recording")
+    state = await get_state()
+    assert state["error"] is None and not state["tape_follow"]["following"], (state["error"], state["tape_follow"])
+    assert set((tmp / "captures").glob("*.mov")) - movs_before == {capture}, "one capture per tape take"
+    preroll = state["prerecord"]["last_seconds"]
+    assert preroll is not None and preroll >= 1.0, state["prerecord"]
+    duration = float(probe(capture)["format"]["duration"])
+    assert duration >= preroll + 0.8, (duration, preroll)
+    await daemon.set_follow_camera_tape(False)
+    await unplug()
+    print(f"ok - follow camera tape: tape REC/STBY recorded {capture.name}, {duration:.1f}s with {preroll:.1f}s pre-roll")
+
     if server is not None:
         server.should_exit = True
         await server_task
@@ -364,4 +405,4 @@ asyncio.run(main())
 print(f"simulation took {time.monotonic() - started:.1f}s")
 PY
 
-echo "ok - simulated camera records DV, DVCPRO50, HDV and DVCPRO HD end to end through the daemon and the REC trigger"
+echo "ok - simulated camera records DV, DVCPRO50, HDV and DVCPRO HD end to end through the daemon and the REC trigger, and follows its tape with pre-record"

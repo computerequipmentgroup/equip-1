@@ -4,7 +4,7 @@ With `[recording] follow_camera_tape = true` (web: Toggles → **Follow Camera T
 
 Cameras such as the Sony VX2000 never send a record command over FireWire. Every AV/C camcorder with a tape transport does answer the tape subunit's **TRANSPORT STATE** query, so Equip-1 asks the camera what its tape is doing and follows the answer.
 
-Code: `src/equip1d/tape_follow.py` (AV/C frames, `TapeFollower` state machine, `TapeWatcher` thread), `src/equip1d/fwcdev.py` (firewire-cdev ioctls, shared with the camera REC trigger), and the daemon wiring in `src/equip1d/service.py`. Tests: `src/tests/test_follow_camera_tape.sh`.
+Code: `src/equip1d/tape_follow.py` (AV/C frames, `TapeFollower` state machine, `TapeWatcher` thread), `src/equip1d/fwcdev.py` (firewire-cdev ioctls, shared with the camera REC trigger), and the daemon wiring in `src/equip1d/service.py`. Tests: `src/tests/test_follow_camera_tape.sh`, and the end-to-end run in `src/tests/test_simulated_camera.sh` (virtual camera tape REC/STBY with the REC trigger on, the capture starting with its pre-roll).
 
 ## How it works
 
