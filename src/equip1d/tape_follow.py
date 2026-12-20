@@ -555,8 +555,10 @@ class TapeWatcher:
             if response is None or response.subunit != TAPE_RECORDER_0:
                 return None
             if response.code == RESPONSE_CHANGED and response.is_transport_mode:
-                # The NOTIFY fired: report and re-arm.
+                # The NOTIFY fired (so this camera's NOTIFY works): report
+                # and re-arm.
                 self._armed = False
+                self._mismatches = 0
                 self._notify_state = response.tape_state
                 self._emit(response.tape_state)
                 return None
@@ -607,11 +609,17 @@ class TapeWatcher:
                     self._fall_back_to_poll("no answer to NOTIFY")
                 return
             if response.code == RESPONSE_INTERIM:
+                previous = self._notify_state
                 self._armed = True
                 self._notify_failures = 0
                 self._errors = 0
                 self._notify_state = response.tape_state
-                self._next_verify = self.clock() + self.verify_interval
+                # After a CHANGED the INTERIM confirms the new state. A state
+                # nobody has confirmed yet (first arm after connecting, or
+                # the camera moved between CHANGED and re-arm) gets one quick
+                # STATUS read instead, so the debounce has its second answer.
+                confirmed = previous == response.tape_state
+                self._next_verify = self.clock() + (self.verify_interval if confirmed else self.poll_interval)
                 self._set(status=STATUS_NOTIFY)
                 self._emit(response.tape_state)
                 return
@@ -638,12 +646,12 @@ class TapeWatcher:
         if state == TAPE_UNKNOWN or not self._armed:
             return
         if state != self._notify_state:
+            # Counted until a CHANGED proves NOTIFY works, so a camera that
+            # only ever sends the INTERIM ends up polled after two misses.
             self._mismatches += 1
             self._armed = False  # re-arm, which also re-reads the state
             if self._mismatches >= NOTIFY_MAX_MISMATCHES:
                 self._fall_back_to_poll("NOTIFY missed a transport change")
-        else:
-            self._mismatches = 0
 
     def _poll_step(self) -> None:
         response = self._transact(STATUS_FRAME)
