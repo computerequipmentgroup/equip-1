@@ -20,6 +20,16 @@ STREAM_FORMAT_HDV: StreamFormat = "hdv"
 STREAM_FORMAT_UNKNOWN: StreamFormat = "unknown"
 
 
+def _write_all(handle, data) -> None:
+    # Unbuffered files may accept only part of a large write.
+    view = memoryview(data)
+    while view:
+        written = handle.write(view)
+        if written is None or written >= len(view):
+            return
+        view = view[written:]
+
+
 class DvSubscription:
     """A single preview consumer of the shared DV/HDV stream.
 
@@ -696,7 +706,14 @@ class DvSource:
                 return
             if isinstance(item, PrerollFlush):
                 # Alignment/trim runs here, off the reader and the event loop.
-                pieces = item.aligned()
+                # A pre-roll problem must never cost the live recording.
+                try:
+                    pieces = item.aligned()
+                except Exception as exc:  # pragma: no cover - defensive
+                    log(f"pre-record flush skipped: {exc}", level="warning")
+                    pieces = []
+                    item.written_bytes = 0
+                    item.written_seconds = 0.0
                 with self._rec_stats_lock:
                     self._rec_bytes_queued += item.written_bytes
                 self._prerecord_last = {
@@ -707,7 +724,7 @@ class DvSource:
                 pieces = (item,)
             try:
                 for piece in pieces:
-                    handle.write(piece)
+                    _write_all(handle, piece)
                     with self._rec_stats_lock:
                         self._rec_bytes_written += len(piece)
                         self._rec_last_write_at = time.monotonic()
