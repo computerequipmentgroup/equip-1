@@ -319,7 +319,7 @@ log_card_layout() {
         fi
     fi
     for lp in $(disk_parts "$disk"); do
-        log "  $(basename "$lp"): start=$(part_start "$lp") size=$(part_size "$lp") name='$(part_name "$lp")' type=$(blkid_field TYPE "$lp") label='$(blkid_field LABEL "$lp")'"
+        log "  $(basename "$lp"): start=$(part_start "$lp") size=$(part_size "$lp") name='$(part_name "$lp")' type=$(part_fstype "$lp") label='$(blkid_field LABEL "$lp")'"
     done
 }
 
@@ -414,9 +414,34 @@ blkid_parts() {
     blkid 2>/dev/null | cut -d: -f1
 }
 
+# Filesystem type of an SD partition. Buildroot's BusyBox blkid is built
+# without FEATURE_BLKID_TYPE, so it prints LABEL/UUID but no TYPE; read the
+# boot-sector signatures instead (exFAT/NTFS OEM name, FAT BS_FilSysType,
+# ext2/3/4 superblock magic).
+part_fstype() {
+    pf_type="$(blkid_field TYPE "$1")"
+    if [ -n "$pf_type" ]; then
+        echo "$pf_type"
+        return 0
+    fi
+    pf_start="$(part_start "$1")"
+    is_number "$pf_start" || return 0
+    pf_buf="$RUN_DIR/S15data.bootsector"
+    rm -f "$pf_buf"
+    dd if="$(raw_dev "$(partition_disk "$1")")" of="$pf_buf" bs=512 skip="$pf_start" count=4 2>/dev/null || return 0
+    case "$(dd if="$pf_buf" bs=1 skip=3 count=8 2>/dev/null)" in
+        "EXFAT   ") echo exfat; return 0 ;;
+        "NTFS    ") echo ntfs; return 0 ;;
+    esac
+    [ "$(dd if="$pf_buf" bs=1 skip=82 count=5 2>/dev/null)" = FAT32 ] && { echo vfat; return 0; }
+    [ "$(dd if="$pf_buf" bs=1 skip=54 count=4 2>/dev/null)" = FAT1 ] && { echo vfat; return 0; }
+    [ "$(od -An -t x1 -j 1080 -N 2 "$pf_buf" 2>/dev/null | tr -d ' \n')" = "53ef" ] && echo ext4
+    return 0
+}
+
 # Filesystem type to pass to mount for a data partition.
 data_fstype() {
-    case "$(blkid_field TYPE "$1")" in
+    case "$(part_fstype "$1")" in
         vfat|fat|fat16|fat32|msdos) echo vfat ;;
         *)                          echo exfat ;;
     esac
@@ -512,7 +537,7 @@ select_sd_data_part() {
         sel_start="$(part_start "$sel_p")"
         is_number "$sel_start" || continue
         [ "$sel_start" -gt "$ROOT_END" ] || continue
-        sel_type="$(blkid_field TYPE "$sel_p")"
+        sel_type="$(part_fstype "$sel_p")"
         sel_label="$(blkid_field LABEL "$sel_p")"
         case "$sel_type" in
             exfat|vfat|fat|fat16|fat32|msdos) sel_r=1 ;;
@@ -676,7 +701,7 @@ provision_sd_data_part() {
 prepare_sd_data_part() {
     disk="$1"
     part="$2"
-    type="$(blkid_field TYPE "$part")"
+    type="$(part_fstype "$part")"
     label="$(blkid_field LABEL "$part")"
     fstype="$(data_fstype "$part")"
     free="$(free_after_part "$part" "$disk")"
@@ -792,7 +817,7 @@ sd_storage() {
     if [ -z "$part" ]; then
         if [ -n "$(partitions_after_rootfs "$disk")" ]; then
             legacy="$(sd_data_part_from_rootfs_disk 2>/dev/null || true)"
-            if [ -n "$legacy" ] && is_blockdev "$legacy" && [ -z "$(blkid_field TYPE "$legacy")" ]; then
+            if [ -n "$legacy" ] && is_blockdev "$legacy" && [ -z "$(part_fstype "$legacy")" ]; then
                 log "no exFAT/FAT volume identified after rootfs; trying legacy SD partition $legacy"
                 SD_PART="$legacy"
                 return 0

@@ -279,13 +279,14 @@ FS_SIG = {
     "ext4": (1024 + 56, b"\x53\xef"),
     "exfat": (3, b"EXFAT   "),
     "vfat": (82, b"FAT32   "),
+    "fat16": (54, b"FAT16   "),
     "ntfs": (3, b"NTFS    "),
 }
 
 
-def make_fs(img, start, fstype, label="", files=(), uuid_=None):
+def make_fs(img, start, fstype, label="", files=(), uuid_=None, sig=None):
     side = load_side(img)
-    side["fs"][str(start)] = {"type": fstype, "label": label,
+    side["fs"][str(start)] = {"type": fstype, "label": label, "sig": sig or fstype,
                               "uuid": uuid_ or "%04X-%04X" % (random.randrange(65536), random.randrange(65536))}
     save_side(img, side)
     d = fs_dir(img, start)
@@ -297,8 +298,8 @@ def make_fs(img, start, fstype, label="", files=(), uuid_=None):
         with open(p, "w") as fh:
             fh.write("user data %s\n" % f)
     blk = bytearray(4096)
-    off, sig = FS_SIG[fstype]
-    blk[off:off + len(sig)] = sig
+    off, magic = FS_SIG[sig or fstype]
+    blk[off:off + len(magic)] = magic
     wr(img, start * SECTOR, bytes(blk))
 
 
@@ -307,7 +308,7 @@ def fs_at(img, start):
     fs = side["fs"].get(str(start))
     if not fs:
         return None
-    off, sig = FS_SIG[fs["type"]]
+    off, sig = FS_SIG[fs.get("sig", fs["type"])]
     if rd(img, start * SECTOR + off, len(sig)) != sig:
         return None  # overwritten
     return fs
@@ -479,7 +480,8 @@ def cmd_make(args):
     if layout != "old":
         for p in parts:
             if p.get("image") == "data.vfat":
-                make_fs(img, p["start"], "vfat", "EQUIP1", uuid_="FACT-0001")
+                # mkdosfs makes a 64 MiB volume FAT16.
+                make_fs(img, p["start"], "vfat", "EQUIP1", uuid_="FACT-0001", sig="fat16")
                 readme = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..",
                                       "buildroot", "overlay", "usr", "share", "equip1",
                                       "data-volume", "EQUIP1-README.TXT")
@@ -718,7 +720,10 @@ def cmd_blkid(args):
         line = '%s:' % dev
         if fs["label"]:
             line += ' LABEL="%s"' % fs["label"]
-        line += ' UUID="%s" TYPE="%s"' % (fs["uuid"], fs["type"])
+        line += ' UUID="%s"' % fs["uuid"]
+        # Buildroot's BusyBox is built without FEATURE_BLKID_TYPE: no TYPE.
+        if os.environ.get("FAKE_BLKID_TYPE"):
+            line += ' TYPE="%s"' % fs["type"]
         print(line)
 
 

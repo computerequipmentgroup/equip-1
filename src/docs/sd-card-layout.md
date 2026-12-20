@@ -219,7 +219,10 @@ Linux or macOS machine with `sgdisk` to read the cards.
 4. **macOS and Linux**: insert a fresh card, let Spotlight index it, eject,
    boot: the factory volume must still be grown (Spotlight litter ignored).
 5. **Device behaviour** not covered by the fakes: BusyBox `blkid` output for
-   the factory FAT volume and a Windows exFAT volume, `od -t u8` on BusyBox,
+   the factory FAT volume and a Windows exFAT volume (Buildroot's BusyBox is
+   built without `FEATURE_BLKID_TYPE`, so it prints no `TYPE`; S15data reads
+   the boot-sector signatures instead, and the fake blkid omits TYPE too),
+   `od -t u8` on BusyBox,
    `partprobe` resizing p2 while rootfs is mounted, `exfatlabel` on the
    device, time for the first-boot format on a slow 128 GB card.
 6. **Pi 5**: fresh flash grows p3; on Windows, check whether the rootfs

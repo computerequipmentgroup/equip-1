@@ -134,9 +134,16 @@ blkid_field() {
 # computer (S15data keeps a FAT volume that already holds files).
 data_fstype() {
     case "$(blkid_field TYPE "$1")" in
-        vfat|fat|fat16|fat32|msdos) echo vfat ;;
-        *)                          echo exfat ;;
+        vfat|fat|fat16|fat32|msdos) echo vfat; return 0 ;;
+        exfat)                      echo exfat; return 0 ;;
     esac
+    # Buildroot's BusyBox blkid prints no TYPE; read the FAT BS_FilSysType.
+    if [ "$(dd if="$1" bs=1 skip=82 count=5 2>/dev/null)" = FAT32 ] ||
+       [ "$(dd if="$1" bs=1 skip=54 count=4 2>/dev/null)" = FAT1 ]; then
+        echo vfat
+    else
+        echo exfat
+    fi
 }
 
 blkid_parts() {
