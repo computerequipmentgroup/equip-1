@@ -15,6 +15,22 @@ Layout notes (SMPTE 314M / 370M, IEC 61834, IEC 61883-2, SMPTE 396M):
   The channel number is ``FSC | (not FSP) << 1``.
 * The VS pack (0x60) in the third VAUX block of the first sequence carries
   the video STYPE that ffmpeg also uses to pick the DV profile.
+
+What dvgrab (computerequipmentgroup/dvgrab, a fork of rpster/dvgrab) writes
+to stdout for DVCPRO HD, from its raw isochronous receiver (commit hashes
+are rpster's, tested with a Panasonic AG-HVX200):
+
+* whole 480000/576000-byte DIF frames, aligned on a DIF channel boundary
+  (2896a1c) with the four channels put in order 0-3 by their ID1 (40408b8);
+* header block ID1 low nibbles rewritten per channel position to 0x07,
+  0x0F, 0x03, 0x0B (d9e60fa), the channel numbers above. ffmpeg's encoder
+  writes the same for 1080i; for 720p it writes each frame as channels 0-1;
+* header block APT forced to 4 (bcb9e24; the camera sends 1, as ffmpeg's
+  encoder does). ffmpeg picks HD profiles from DSF and STYPE only.
+
+Only header blocks are rewritten. DVCPRO50 and DV25 pass unchanged. The
+classifier works on either form, and the normalizer below changes only the
+ID0 Arb nibble, so it never undoes these.
 """
 
 from __future__ import annotations
@@ -41,6 +57,7 @@ VAUX_END = 6 * DIF_BLOCK_BYTES
 
 STYPE_DV25 = 0x00
 STYPE_DVCPRO50 = 0x04
+# 0x14 for 1080i and 0x18 for 720p, also as sent by the AG-HVX200 (rpster/dvgrab 2cdb883).
 STYPE_HD_1080 = 0x14
 STYPE_HD_1035 = 0x15
 STYPE_HD_720 = 0x18

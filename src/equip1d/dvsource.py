@@ -121,6 +121,7 @@ class DvSource:
         # nibble that libavformat rejects as "Cannot find DV header". Normalise
         # only the DIF block ID byte at each 80-byte block boundary. Known-good
         # streams are unchanged; set EQUIP1_DV_NORMALIZE_DIF=0 to disable.
+        # ID1 and APT, which dvgrab rewrites for DVCPRO HD, are never touched.
         normalize_setting = os.environ.get("EQUIP1_DV_NORMALIZE_DIF", "1").strip().lower()
         self._normalize_dif_headers = normalize_setting not in {"0", "false", "no", "off"}
         self._dif_stream_offset = 0

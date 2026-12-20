@@ -47,7 +47,8 @@ def build_frame(
     arb: int = 0x0F,
     packs_channels: tuple[int, ...] = (0,),
 ) -> bytes:
-    """One DIF frame of ``profile`` (all channels, as dvgrab writes it).
+    """One DIF frame of ``profile`` (all channels, as dvgrab writes it:
+    channels in order, header ID1 per channel, see equip1d.dif).
 
     ``channels`` overrides the channel count (to build broken frames),
     ``vs_pc3`` the VS STYPE byte, ``arb`` the low nibble of every ID0 (0 mimics
@@ -60,7 +61,12 @@ def build_frame(
     nseq = profile.sequences
     dsf = 0x80 if profile.fifty_hz else 0x00
     if apt is None:
-        apt = 1 if profile.channels > 1 or profile.hd else 0
+        # What dvgrab writes: it forces APT 4 into DVCPRO HD header blocks
+        # (byte 4 only; the camera and ffmpeg's encoder use 1) and leaves
+        # DVCPRO50 at 1.
+        apt = 4 if profile.hd else 1 if profile.channels > 1 else 0
+    # AP1-AP3 (bytes 5-7) as the camera sends them; dvgrab leaves them alone.
+    ap = 1 if profile.channels > 1 or profile.hd else apt
     pc3 = VS_PC3.get(profile.name, 0xC0) if vs_pc3 is None else vs_pc3
     out = bytearray()
     for channel in range(nchan):
@@ -73,7 +79,7 @@ def build_frame(
                 if position == 0:
                     block[0:3] = bytes([0x10 | arb, ident, 0])
                     block[3] = dsf | 0x3F
-                    block[4:8] = bytes([0xF8 | apt, 0x78 | apt, 0x78 | apt, 0x78 | apt])
+                    block[4:8] = bytes([0xF8 | apt, 0x78 | ap, 0x78 | ap, 0x78 | ap])
                     block[8:] = b"\xff" * 72
                 elif position in (1, 2):
                     block[0:3] = bytes([0x30 | arb, ident, position - 1])

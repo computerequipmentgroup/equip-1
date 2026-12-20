@@ -38,6 +38,16 @@ for profile, stream_format in expected.items():
 detected, found, _ = DvSource._classify_stream_at(build_frame(dif.DV25_625, apt=1), allow_dv_default=False)
 assert (detected, found) == (STREAM_FORMAT_DV, dif.DV25_625), (detected, found)
 
+# dvgrab forces APT 4 into DVCPRO HD headers; frames that missed that (APT 1,
+# as the camera and ffmpeg write it) classify the same.
+for profile in (dif.DVCPROHD_1080I60, dif.DVCPROHD_720P50):
+    fork = build_stream(profile, 2)
+    assert fork[4] & 0x07 == 4 and fork[profile.channel_bytes + 4] & 0x07 == 4
+    for stream in (fork, build_stream(profile, 2, apt=1)):
+        assert DvSource._classify_stream_at(stream, allow_dv_default=False) == (STREAM_FORMAT_DVCPROHD, profile, 0)
+    # The second 720p frame starts with channel 2 (ID1 0x03), never a frame start.
+    assert dif.find_dif_frame_start(fork, 1) == profile.frame_bytes, profile.name
+
 # Non-standard ID0 nibbles (what the normalizer fixes) classify the same.
 detected, found, _ = DvSource._classify_stream_at(build_stream(dif.DVCPROHD_1080I60, 1, arb=0), allow_dv_default=False)
 assert (detected, found) == (STREAM_FORMAT_DVCPROHD, dif.DVCPROHD_1080I60), (detected, found)
@@ -105,7 +115,7 @@ for profile in (dif.DVCPROHD_1080I50, dif.DVCPROHD_720P60):
         assert bytes(out) == stream[first:], (profile.name, skip, len(out))
 PY
 
-PYTHONPATH=src:src/tests python3 - <<'PY' || fail "DIF normalizer must stay byte-identical to the old loop and never touch ID1"
+PYTHONPATH=src:src/tests python3 - <<'PY' || fail "DIF normalizer must stay byte-identical to the old loop and change only ID0"
 import random
 from dif_synth import build_stream
 from equip1d import dif
@@ -131,8 +141,11 @@ for stream in (rng.randbytes(700000), build_stream(dif.DVCPROHD_720P50, 1, arb=0
         new += source._normalize_dif_chunk(stream[position:position + size])
         position += size
     assert bytes(new) == old_normalize(stream, 0)
-    # ID1 (sequence/channel) bytes are never modified.
-    assert new[1::80] == stream[1::80]
+    # Only ID0 changes: never ID1 (sequence/channel) or the header APT byte,
+    # both of which dvgrab sets for DVCPRO HD.
+    rest_new, rest_old = bytearray(new), bytearray(stream)
+    del rest_new[0::80], rest_old[0::80]
+    assert rest_new == rest_old
 
 # Standard ID0 bytes come back untouched without a copy.
 clean = build_stream(dif.DVCPROHD_1080I60, 1)
