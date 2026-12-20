@@ -79,6 +79,9 @@ assert avc.signal_mode_for_stream("hdv", True) == 0x90
 assert avc.signal_mode_for_stream("dv", True) == 0x80
 assert avc.signal_mode_for_stream("dv", False) == 0x00
 assert avc.signal_mode_for_stream("unknown", None) == 0x00
+assert avc.signal_mode_for_stream("dvcprohd", False) == 0x70
+assert avc.signal_mode_for_stream("dvcprohd", True) == 0xF0
+assert run(t, "01 FF 19 00 FF FF FF FF", avc.TargetStatus(signal_mode=0xF0)) == ("0C FF 19 00 80 F0 00 00", None)
 
 # Input signal mode: status echoes the live stream until the camera sets one.
 t = avc.TapeRecorderTarget()

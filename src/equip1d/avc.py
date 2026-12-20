@@ -82,6 +82,10 @@ SIGNAL_MODE_50_HZ_BIT = 0x80
 SIGNAL_MODE_HDV_60 = 0x10
 SIGNAL_MODE_HDV_50 = 0x90
 HDV_SIGNAL_MODES = (0x10, 0x90, 0x1A, 0x9A)
+# DVCPRO HD ("DVCPro100" in Apple's DVLib.c). Also its CIP FDF, so the plug
+# signal format is 0x80 followed by the same byte.
+SIGNAL_MODE_DVCPROHD_60 = 0x70
+SIGNAL_MODE_DVCPROHD_50 = 0xF0
 
 # Input plug signal formats (Apple kAVCPlugSignalFormat*).
 PLUG_SIGNAL_FORMAT_DV_60 = bytes((0x80, 0x00, 0x00, 0x00))
@@ -181,12 +185,14 @@ def build_response(frame: AvcFrame, response: int, *, opcode: int | None = None,
 def signal_mode_for_stream(stream_format: str, fifty_hz: bool | None) -> int:
     """Best signal-mode answer for the live stream when the camera set none.
 
-    ``fifty_hz`` comes from the DV DSF bit or the HDV MPEG-2 frame rate;
-    None (not detected yet) answers the 60 Hz code.
+    ``fifty_hz`` comes from the DIF profile / DSF bit or the HDV MPEG-2
+    frame rate; None (not detected yet) answers the 60 Hz code.
     """
 
     if stream_format == "hdv":
         return SIGNAL_MODE_HDV_50 if fifty_hz else SIGNAL_MODE_HDV_60
+    if stream_format == "dvcprohd":
+        return SIGNAL_MODE_DVCPROHD_50 if fifty_hz else SIGNAL_MODE_DVCPROHD_60
     return SIGNAL_MODE_SD625_50 if fifty_hz else SIGNAL_MODE_SD525_60
 
 
@@ -443,4 +449,6 @@ class TapeRecorderTarget:
 def _plug_signal_format(signal_mode: int) -> bytes:
     if signal_mode in HDV_SIGNAL_MODES:
         return PLUG_SIGNAL_FORMAT_MPEG_TS
+    if signal_mode in (SIGNAL_MODE_DVCPROHD_60, SIGNAL_MODE_DVCPROHD_50):
+        return bytes((0x80, signal_mode, 0x00, 0x00))
     return PLUG_SIGNAL_FORMAT_DV_50 if signal_mode & SIGNAL_MODE_50_HZ_BIT else PLUG_SIGNAL_FORMAT_DV_60

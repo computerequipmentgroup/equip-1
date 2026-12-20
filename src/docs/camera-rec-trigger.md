@@ -115,8 +115,9 @@ When the camera has not set a signal mode, the answer comes from the live stream
 | --- | --- | --- |
 | DV | SD525-60 `0x00` | SD625-50 `0x80` |
 | HDV | `0x10` (**guessed**) | `0x90` (**guessed**) |
+| DVCPRO HD | `0x70` | `0xF0` |
 
-- For DV, 50 Hz versus 60 Hz comes from the DSF bit of the first frame (header byte 3, bit 7), which DvSource records once per stream.
+- For DV and DVCPRO HD, 50 Hz versus 60 Hz comes from the DIF profile, or the DSF bit of the first frame (header byte 3, bit 7) until the profile is known. The DVCPRO HD codes are Apple's `kAVCSignalModeDVCPro100_*` (DVLib.c) and the CIP FDF from [DVCPRO HD](dvcpro-hd.md); INPUT PLUG SIGNAL FORMAT answers `80 70` / `80 F0` for them. DVCPRO50 is still answered as SD.
 - For HDV, it comes from the MPEG-2 sequence header (`00 00 01 B3`, 1440×1080 or 1280×720): `frame_rate_code` 3 (25) or 6 (50) is 50 Hz, anything else 60 Hz. DvSource looks for it with `bytes.find` in at most the first 8 MiB after classification (a header starts every GOP, about every 0.5 s) and never changes the stream. Until it is found, the 60 Hz code is answered.
 - Which code an HDV camera expects from a *recorder* is not documented in any source available to us. Apple's `IOFireWireAVCConsts.h` lists only the SD, SDL, HD and DVCPRO modes. dvgrab 3.5 (`ieee1394io.cc`) and FFmpeg treat `0x10/0x90/0x1A/0x9A` from OUTPUT SIGNAL MODE as HDV without naming them. A review suggested that `0x10/0x90` are HDV1 (720p) and `0x1A/0x9A` HDV2 (1080i) in Apple's header, but that header has no HDV names at all, so the guess stays at `0x10/0x90` until a camera answers. The camera's own CONTROL INPUT SIGNAL MODE always wins.
 
