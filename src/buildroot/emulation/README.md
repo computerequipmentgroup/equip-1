@@ -52,9 +52,9 @@ Mock `dvgrab` with a wrapper script that copies from the test feed.
 bash src/tests/test_simulated_camera.sh
 ```
 
-- `src/tests/sim/fake_dvgrab.py` is set as `EQUIP1_DVGRAB_BIN` and streams ffmpeg-made clips in real time like `dvgrab -format raw -`: DV25 525/625, HDV 1080i 60/50 (188-byte MPEG-2 TS), DVCPRO HD 1080i50 and 720p60, and a synthetic 1035i stream.
+- `src/tests/sim/fake_dvgrab.py` is set as `EQUIP1_DVGRAB_BIN` and streams ffmpeg-made clips in real time like `dvgrab -format raw -`: DV25 525/625, DVCPRO50 525/625, HDV 1080i 60/50 (188-byte MPEG-2 TS), DVCPRO HD 1080i50 and 720p60, and a synthetic 1035i stream.
 - `src/tests/sim/virtual_camera.py` is a virtual Canon XH-A1s on the scripted `/dev/fw*` backend (`src/tests/fwfakes.py`). It drives the camera REC trigger over AV/C (UNIT/SUBUNIT INFO, status polls, RECORD, WIND STOP) and stands in for the camera probe.
-- Per clip it checks stream classification and 50/60 Hz, the AV/C signal mode, REC refused on full storage, camera REC/STOP and API REC/STOP with the transport state the camera sees, the capture file growing within the write watchdog's limits, ffprobe of the finished file, and MP4 export (refused for 1035i).
+- Per clip it checks stream classification, the DIF profile and 50/60 Hz, the AV/C signal mode and plug signal format (DVCPRO50 `74`/`F4`), REC refused on full storage, camera REC/STOP and API REC/STOP with the transport state the camera sees, the capture file growing within the write watchdog's limits, ffprobe of the finished file, and MP4 export (refused for 1035i).
 - With `uv`, the FastAPI app is served as well (`uv run --no-project --with fastapi --with uvicorn`), and `/api/state` and the REC/STOP commands go over HTTP. Without it, the daemon is driven directly.
 
 It does not cover the kernel firewire-cdev ioctls, the VT6315N/OHCI and isochronous reception, libiec61883/dvgrab, real camera AV/C behaviour (the command sequence is a guess) or real-time load on the RK3528.

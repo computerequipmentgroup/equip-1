@@ -8,7 +8,7 @@ cd "$root"
 
 # 1. AV/C responder: every command the design table covers, bytes in -> bytes out.
 PYTHONPATH=src python3 - <<'PY' || fail "AV/C tape recorder responder must answer the command table"
-from equip1d import avc
+from equip1d import avc, dif
 
 CAMERA = 0xFFC1
 LOCAL = 0xFFC0
@@ -82,6 +82,32 @@ assert avc.signal_mode_for_stream("unknown", None) == 0x00
 assert avc.signal_mode_for_stream("dvcprohd", False) == 0x70
 assert avc.signal_mode_for_stream("dvcprohd", True) == 0xF0
 assert run(t, "01 FF 19 00 FF FF FF FF", avc.TargetStatus(signal_mode=0xF0)) == ("0C FF 19 00 80 F0 00 00", None)
+
+# DVCPRO50 is stream format "dv"; only the DIF profile tells it from DV25
+# (Apple DVLib.c kAVCSignalModeDVCPro50_* 0x74/0xF4, also the CIP FDF).
+assert avc.signal_mode_for_stream("dv", False, dif.DVCPRO50_525) == 0x74
+assert avc.signal_mode_for_stream("dv", True, dif.DVCPRO50_625) == 0xF4
+assert avc.signal_mode_for_stream("dv", False, dif.DV25_525) == 0x00
+assert avc.signal_mode_for_stream("dv", True, dif.DV25_625) == 0x80
+assert avc.signal_mode_for_stream("dv", None, None) == 0x00, "a DV stream without a profile yet is SD"
+assert avc.signal_mode_for_stream("dv", True, None) == 0x80
+assert avc.signal_mode_for_stream("dvcprohd", True, dif.DVCPROHD_1080I50) == 0xF0
+assert avc.signal_mode_for_stream("dvcprohd", False, dif.DVCPROHD_720P60) == 0x70
+assert avc.signal_mode_for_stream("hdv", True, dif.DVCPRO50_625) == 0x90, "the profile only matters for DIF streams"
+assert avc.signal_mode_for_stream("unknown", True, dif.DVCPRO50_625) == 0x80
+for mode, plug in ((0x74, "80 74"), (0xF4, "80 F4"), (0x78, "80 78"), (0xF8, "80 F8"), (0x70, "80 70")):
+    status = avc.TargetStatus(signal_mode=mode)
+    assert run(avc.TapeRecorderTarget(), "01 FF 19 00 FF FF FF FF", status) == (f"0C FF 19 00 {plug} 00 00", None), mode
+    assert run(avc.TapeRecorderTarget(), "01 20 79 FF", status) == (f"0C 20 79 {mode:02X}", None), mode
+    assert run(avc.TapeRecorderTarget(), "01 20 78 FF", status) == (f"0C 20 78 {mode:02X}", None), mode
+# DVCPRO25 has the DV25 STYPE, so it is never derived from the stream, but a
+# camera that sets INPUT SIGNAL MODE to a DVCPRO code gets the plug format too.
+t = avc.TapeRecorderTarget()
+assert run(t, "00 20 79 78") == ("09 20 79 78", None)
+assert run(t, "01 20 79 FF", avc.TargetStatus(signal_mode=0xF4)) == ("0C 20 79 78", None), "the camera's value wins"
+assert run(t, "01 FF 19 00 FF FF FF FF", avc.TargetStatus(signal_mode=0xF4)) == ("0C FF 19 00 80 78 00 00", None)
+assert run(t, "00 20 79 F4") == ("09 20 79 F4", None)
+assert run(t, "01 FF 19 00 FF FF FF FF") == ("0C FF 19 00 80 F4 00 00", None)
 
 # Input signal mode: status echoes the live stream until the camera sets one.
 t = avc.TapeRecorderTarget()
@@ -839,11 +865,12 @@ with tempfile.TemporaryDirectory() as tmp:
     asyncio.run(main())
 PY
 
-# 8. dvsource: 50 Hz is known for DV and DVCPRO HD (DIF profile) and for HDV
-# (MPEG-2 frame rate).
+# 8. dvsource: 50 Hz is known for DV, DVCPRO50 and DVCPRO HD (DIF profile)
+# and for HDV (MPEG-2 frame rate); the daemon's signal mode follows them.
 PYTHONPATH=src:src/tests python3 - <<'PY' || fail "DV/HDV source must report 50 Hz streams for the signal-mode answer"
 from dif_synth import build_frame
 from equip1d import dif
+from equip1d.avc import signal_mode_for_stream
 from equip1d.dvsource import (
     DvSource,
     HDV_RATE_PROBE_BYTES,
@@ -859,17 +886,23 @@ class Loop:
         callback(*args)
 
 
-for profile, stream_format in (
-    (dif.DV25_625, STREAM_FORMAT_DV),
-    (dif.DV25_525, STREAM_FORMAT_DV),
-    (dif.DVCPROHD_1080I50, STREAM_FORMAT_DVCPROHD),
-    (dif.DVCPROHD_720P60, STREAM_FORMAT_DVCPROHD),
+for profile, stream_format, signal_mode in (
+    (dif.DV25_625, STREAM_FORMAT_DV, 0x80),
+    (dif.DV25_525, STREAM_FORMAT_DV, 0x00),
+    (dif.DVCPRO50_625, STREAM_FORMAT_DV, 0xF4),
+    (dif.DVCPRO50_525, STREAM_FORMAT_DV, 0x74),
+    (dif.DVCPROHD_1080I50, STREAM_FORMAT_DVCPROHD, 0xF0),
+    (dif.DVCPROHD_720P60, STREAM_FORMAT_DVCPROHD, 0x70),
 ):
     source = DvSource()
     assert source.stream_is_50hz is None
     source._prepare_chunk(build_frame(profile), Loop())
     assert source.stream_format == stream_format, (profile.name, source.stream_format)
     assert source.stream_is_50hz is profile.fifty_hz, (profile.name, source.stream_is_50hz)
+    assert source.dif_profile == profile, (profile.name, source.dif_profile)
+    # The same three values service.py hands the AV/C target.
+    mode = signal_mode_for_stream(source.stream_format, source.stream_is_50hz, source.dif_profile)
+    assert mode == signal_mode, (profile.name, hex(mode))
 
 
 def sequence_header(width, height, frame_rate_code):
@@ -914,6 +947,8 @@ assert source.stream_is_50hz is None, "no scanning past the probe budget"
 assert HDV_RATE_PROBE_BYTES <= 16 * 1024 * 1024
 PY
 
+grep -q 'signal_mode_for_stream(self.dv.stream_format, self.dv.stream_is_50hz, self.dv.dif_profile)' src/equip1d/service.py \
+  || fail "the daemon must pass the DIF profile to the signal-mode answer (DVCPRO50)"
 grep -q '^camera_rec_trigger = false' src/buildroot/overlay/etc/equip1/equip-1.ini || fail "default INI must keep camera_rec_trigger off"
 grep -q 'EQUIP1_CAMERA_REC_TRIGGER recording camera_rec_trigger 0' src/buildroot/overlay/etc/init.d/S60equip1d || fail "init script must export the camera REC trigger default"
 grep -q '/api/settings/camera-rec-trigger' src/equip1d/api.py || fail "REST API must expose the camera REC trigger setting"

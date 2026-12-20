@@ -95,7 +95,7 @@ The response code is NOT IMPLEMENTED `8`, ACCEPTED `9`, REJECTED `A`, STABLE/IMP
 | POWER status `01 FF B2 7F` | `0C FF B2 70` (on) | |
 | POWER on / off `00 FF B2 70` / `60` | ACCEPTED / REJECTED | |
 | PLUG INFO `01 FF 02 00 FF FF FF FF` | `0C FF 02 00 00 00 00 00` (no serial-bus plugs, see CMP below) | |
-| INPUT PLUG SIGNAL FORMAT `01 FF 19 00 FF FF FF FF` | `80 00 00 00` DV 60 Hz, `80 80 00 00` DV 50 Hz, `A0 00 00 00` MPEG-TS | |
+| INPUT PLUG SIGNAL FORMAT `01 FF 19 00 FF FF FF FF` | `80 00 00 00` DV 60 Hz, `80 80 00 00` DV 50 Hz, `80 <mode> 00 00` for a DVCPRO signal mode (`74`/`F4`, `70`/`F0`, or `78`/`F8` when the camera set it), `A0 00 00 00` MPEG-TS | |
 | TRANSPORT STATE `01 20 D0 7F` | `0C 20 C2 75` recording, `0C 20 C2 7D` record pause, `0C 20 C4 60` stopped | |
 | NOTIFY TRANSPORT STATE `03 20 D0 7F` | INTERIM `0F …` now, then one CHANGED `0D …` on the next change; dropped on a bus reset | |
 | RECORD `00 20 C2 75` | `09 20 C2 75` | start recording (already recording: ACCEPTED, no action) |
@@ -113,11 +113,15 @@ When the camera has not set a signal mode, the answer comes from the live stream
 
 | Stream | 60 Hz | 50 Hz |
 | --- | --- | --- |
-| DV | SD525-60 `0x00` | SD625-50 `0x80` |
+| DV (DV25, and DVCPRO25, see below) | SD525-60 `0x00` | SD625-50 `0x80` |
+| DVCPRO50 (stream format `dv`, DIF profile `dvcpro50-*`) | `0x74` | `0xF4` |
 | HDV | `0x10` (**guessed**) | `0x90` (**guessed**) |
 | DVCPRO HD | `0x70` | `0xF0` |
 
-- For DV and DVCPRO HD, 50 Hz versus 60 Hz comes from the DIF profile, or the DSF bit of the first frame (header byte 3, bit 7) until the profile is known. The DVCPRO HD codes are Apple's `kAVCSignalModeDVCPro100_*` (DVLib.c) and the CIP FDF from [DVCPRO HD](dvcpro-hd.md); INPUT PLUG SIGNAL FORMAT answers `80 70` / `80 F0` for them. DVCPRO50 is still answered as SD.
+- For DV, DVCPRO50 and DVCPRO HD, 50 Hz versus 60 Hz comes from the DIF profile, or the DSF bit of the first frame (header byte 3, bit 7) until the profile is known.
+- DVCPRO50 shares the stream format `dv` with DV25, so `service.py` passes the DIF profile (`DvSource.dif_profile`) to `signal_mode_for_stream`. Its VS STYPE `0x04` picks `0x74`/`0xF4`. Until the profile is known, a `dv` stream is answered as SD.
+- The DVCPRO codes are Apple's: `kAVCSignalModeDVCPro50_*` (`0x74`/`0xF4`) and `kAVCSignalModeDVCPro100_*` (`0x70`/`0xF0`) in `DVLib.c` (IOFWDVComponents), `kAVCSignalModeDVCPro525_60`/`625_50` (`0x78`/`0xF8`, DVCPRO25) in `IOFireWireAVCConsts.h`. DVLib also sends each code as the CIP FDF (`fHeader1 = 0x80740000` for DVCPRO50, `0x80700000` for HD, `0x80780000` for DVCPRO25), which matches the FDF `50/60 << 7 | STYPE << 2` with the CIP STYPEs in [DVCPRO HD](dvcpro-hd.md) (`0x1D` DVCPRO50, `0x1C` HD). Apple tells the types apart by `mode & 0x7C`, and so does `_plug_signal_format`: any DVCPRO code, ours or one the camera set, is answered with INPUT PLUG SIGNAL FORMAT `80 <mode> 00 00`.
+- **DVCPRO25 is answered as SD (`0x00`/`0x80`).** It has the DV25 VS STYPE (`0x00`), so the DIF profiles do not tell it apart. Only the header APT (`001` for SMPTE 314M instead of `000`) would, and the classifier does not read it. A camera that sets CONTROL INPUT SIGNAL MODE `78`/`F8` itself gets that value echoed. Whether a DVCPRO25 camera minds the SD answer is open.
 - For HDV, it comes from the MPEG-2 sequence header (`00 00 01 B3`, 1440×1080 or 1280×720): `frame_rate_code` 3 (25) or 6 (50) is 50 Hz, anything else 60 Hz. DvSource looks for it with `bytes.find` in at most the first 8 MiB after classification (a header starts every GOP, about every 0.5 s) and never changes the stream. Until it is found, the 60 Hz code is answered.
 - Which code an HDV camera expects from a *recorder* is not documented in any source available to us. Apple's `IOFireWireAVCConsts.h` lists only the SD, SDL, HD and DVCPRO modes. dvgrab 3.5 (`ieee1394io.cc`) and FFmpeg treat `0x10/0x90/0x1A/0x9A` from OUTPUT SIGNAL MODE as HDV without naming them. A review suggested that `0x10/0x90` are HDV1 (720p) and `0x1A/0x9A` HDV2 (1080i) in Apple's header, but that header has no HDV names at all, so the guess stays at `0x10/0x90` until a camera answers. The camera's own CONTROL INPUT SIGNAL MODE always wins.
 
@@ -130,7 +134,8 @@ When the camera has not set a signal mode, the answer comes from the live stream
 - **libavc1394 0.5.4:** `avc1394.h`, `avc1394_simple.c`, `avc1394_vcr.c`, `librom1394/rom1394_main.c` (the AV/C node type is `spec_id 0xA02D && sw_version & 0x010000`) and `test/dvcont.c`.
 - **dvgrab 3.5:** `raw1394util.c` (`discoverAVC`), `ieee1394io.cc` (HDV signal-mode check) and `dvgrab.cc` (`-guid` switches to CMP).
 - **libraw1394 2.1.2:** `src/fw.c`, the juju FCP listen region and request release.
-- **Apple IOFireWireAVC:** `IOFireWireAVCTargetSpace.cpp` (UNIT INFO, SUBUNIT INFO, POWER, PLUG INFO and signal-format target answers) and `IOFireWireAVCConsts.h` (SD/SDL/HD/DVCPRO signal modes and plug signal formats; no HDV signal modes).
+- **Apple IOFireWireAVC:** `IOFireWireAVCTargetSpace.cpp` (UNIT INFO, SUBUNIT INFO, POWER, PLUG INFO and signal-format target answers) and `IOFireWireAVCConsts.h` (SD/SDL/HD/DVCPRO25 signal modes and plug signal formats; no HDV signal modes).
+- **Apple IOFWDVComponents:** `DVLib.c` (the DVCPRO50/DVCPRO100 signal modes, the `0x7C` STYPE mask, and the CIP header each mode is sent with).
 - **Specification:** 1394TA AV/C Digital Interface Command Set General Specification 4.0 (TA 1999026), §8.2–8.3: the 100 ms response deadline, NOT IMPLEMENTED rules, silent broadcast, "already in that state" is ACCEPTED, and a bus reset discards transactions. The Tape Recorder/Player Subunit specification (TA 1998002 / 2004005) could not be obtained; the tape opcodes and operands above come from libavc1394, Apple and dvgrab.
 - **Canon XH-A1s manual, DV Control:** <https://www.manualslib.com/manual/24514/Canon-Xh-A1s.html?page=85>
 - **Windows CE AV/C VCR documentation:** <https://learn.microsoft.com/en-us/previous-versions/windows/embedded/ms896128(v=msdn.10)>
@@ -155,13 +160,15 @@ No camera or FireWire hardware was available while this was written. The tests (
 - the cdev ABI and the config ROM;
 - the listener loop against a scripted fake `/dev/fw*` backend on a simulated bus, where resets arrive late as in the kernel;
 - the daemon end to end with the real listener on that fake bus, with only the recorder, camera probe, storage and dvgrab stubbed: REC reaches `start_recording`, polls report UI-started recordings, storage full is REJECTED, a failed start is reported at once, boot advertises before a REC can start, shutdown closes the capture first, and late setup is retried only while idle;
-- DV and HDV 50 Hz detection in DvSource.
+- DV and HDV 50 Hz detection in DvSource, and the signal mode the daemon derives from DvSource for DV25, DVCPRO50 and DVCPRO HD frames;
+- in `src/tests/test_simulated_camera.sh`, the whole daemon with ffmpeg-made DV25, DVCPRO50, HDV and DVCPRO HD clips, including the INPUT SIGNAL MODE and INPUT PLUG SIGNAL FORMAT answers for each.
 
 They cannot answer these questions:
 
 - **Does a Canon XH-A1s accept the ROM and the UNIT/SUBUNIT INFO answers at all?**
 - **What exact command sequence does it send?** RECORD `7D` versus WIND `60` for stop, polling versus NOTIFY, and any MEDIUM INFO (`DA`), TIME CODE (`51`), signal-mode or vendor-dependent queries. These now get NOT IMPLEMENTED; add them from the frame log.
 - **Which HDV signal-mode code does it expect,** and how does it behave with no tape?
+- **Does a DVCPRO50 camera accept `74`/`F4`,** and does a DVCPRO25 camera accept the SD answer?
 - **Does it try CMP** (PLUG INFO, iPCR lock)?
 - **Do the juju and VT6315N local-loopback answers to dvgrab's own discovery queries work as described above?**
 - **Does the stream survive the descriptor's bus reset,** and does the VT6315N deliver that reset within the 4.5 s wait? Look for `no bus reset within` in the log.

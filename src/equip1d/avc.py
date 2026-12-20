@@ -19,6 +19,8 @@ from __future__ import annotations
 import threading
 from dataclasses import dataclass
 
+from .dif import STYPE_DVCPRO50, DifProfile
+
 # ---- frame layout ----------------------------------------------------------
 
 # Byte 0: CTS (upper nibble, 0 = AV/C) | ctype or response code.
@@ -82,10 +84,20 @@ SIGNAL_MODE_50_HZ_BIT = 0x80
 SIGNAL_MODE_HDV_60 = 0x10
 SIGNAL_MODE_HDV_50 = 0x90
 HDV_SIGNAL_MODES = (0x10, 0x90, 0x1A, 0x9A)
-# DVCPRO HD ("DVCPro100" in Apple's DVLib.c). Also its CIP FDF, so the plug
-# signal format is 0x80 followed by the same byte.
+# DVCPRO modes. Apple's DVLib.c (IOFWDVComponents) defines the 50 and HD
+# ("DVCPro100") codes, IOFireWireAVCConsts.h the 25 one as kAVCSignalModeDVCPro*.
+# DVLib also sends each code as the CIP FDF (header1 0x80<mode>0000), which
+# matches FDF = 50/60 << 7 | STYPE << 2 with the SMPTE 396M CIP STYPEs
+# 0x1E/0x1D/0x1C, and reads the type from bits 2-6 (kAVCSignalModeMask_STYPE).
+# The plug signal format is 0x80 followed by the same byte.
+SIGNAL_MODE_DVCPRO25_60 = 0x78
+SIGNAL_MODE_DVCPRO25_50 = 0xF8
+SIGNAL_MODE_DVCPRO50_60 = 0x74
+SIGNAL_MODE_DVCPRO50_50 = 0xF4
 SIGNAL_MODE_DVCPROHD_60 = 0x70
 SIGNAL_MODE_DVCPROHD_50 = 0xF0
+SIGNAL_MODE_STYPE_MASK = 0x7C
+DVCPRO_SIGNAL_STYPES = (SIGNAL_MODE_DVCPRO25_60, SIGNAL_MODE_DVCPRO50_60, SIGNAL_MODE_DVCPROHD_60)
 
 # Input plug signal formats (Apple kAVCPlugSignalFormat*).
 PLUG_SIGNAL_FORMAT_DV_60 = bytes((0x80, 0x00, 0x00, 0x00))
@@ -182,17 +194,22 @@ def build_response(frame: AvcFrame, response: int, *, opcode: int | None = None,
     return bytes(out)
 
 
-def signal_mode_for_stream(stream_format: str, fifty_hz: bool | None) -> int:
+def signal_mode_for_stream(stream_format: str, fifty_hz: bool | None, dif_profile: DifProfile | None = None) -> int:
     """Best signal-mode answer for the live stream when the camera set none.
 
     ``fifty_hz`` comes from the DIF profile / DSF bit or the HDV MPEG-2
     frame rate; None (not detected yet) answers the 60 Hz code.
+    ``dif_profile`` tells DVCPRO50 apart from DV25 inside the "dv" stream
+    format; until it is known, a "dv" stream is answered as SD. DVCPRO25 has
+    the DV25 STYPE, so no profile names it and it is answered as SD too.
     """
 
     if stream_format == "hdv":
         return SIGNAL_MODE_HDV_50 if fifty_hz else SIGNAL_MODE_HDV_60
     if stream_format == "dvcprohd":
         return SIGNAL_MODE_DVCPROHD_50 if fifty_hz else SIGNAL_MODE_DVCPROHD_60
+    if stream_format == "dv" and dif_profile is not None and dif_profile.stype == STYPE_DVCPRO50:
+        return SIGNAL_MODE_DVCPRO50_50 if fifty_hz else SIGNAL_MODE_DVCPRO50_60
     return SIGNAL_MODE_SD625_50 if fifty_hz else SIGNAL_MODE_SD525_60
 
 
@@ -449,6 +466,6 @@ class TapeRecorderTarget:
 def _plug_signal_format(signal_mode: int) -> bytes:
     if signal_mode in HDV_SIGNAL_MODES:
         return PLUG_SIGNAL_FORMAT_MPEG_TS
-    if signal_mode in (SIGNAL_MODE_DVCPROHD_60, SIGNAL_MODE_DVCPROHD_50):
+    if (signal_mode & SIGNAL_MODE_STYPE_MASK) in DVCPRO_SIGNAL_STYPES:
         return bytes((0x80, signal_mode, 0x00, 0x00))
     return PLUG_SIGNAL_FORMAT_DV_50 if signal_mode & SIGNAL_MODE_50_HZ_BIT else PLUG_SIGNAL_FORMAT_DV_60

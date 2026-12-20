@@ -4,8 +4,9 @@
 # responder) runs on macOS or Linux with only the hardware edges stubbed:
 #
 # - dvgrab: src/tests/sim/fake_dvgrab.py streams ffmpeg-made clips in real
-#   time (DV25 525/625, HDV 1080i 60/50 as 188-byte MPEG-2 TS, DVCPRO HD
-#   1080i50 and 720p60, plus a synthetic 1035i stream ffmpeg cannot make);
+#   time (DV25 525/625, DVCPRO50 525/625, HDV 1080i 60/50 as 188-byte
+#   MPEG-2 TS, DVCPRO HD 1080i50 and 720p60, plus a synthetic 1035i stream
+#   ffmpeg cannot make);
 # - /dev/fw*: the scripted backend in src/tests/fwfakes.py, driven by a
 #   virtual Canon XH-A1s (src/tests/sim/virtual_camera.py) that also answers
 #   the camera probe;
@@ -123,25 +124,32 @@ def hdv_clip(name, rate, gop):
 
 
 def dif_feed(path, profile):
-    return path, profile.frame_bytes, PAL if profile.fifty_hz else NTSC
+    return path, profile.frame_bytes, PAL if profile.fifty_hz else NTSC, profile
 
 
 def ts_feed(path):
     duration = float(probe(path)["format"]["duration"])
     unit = 188 * 16
-    return path, unit, path.stat().st_size / duration / unit
+    return path, unit, path.stat().st_size / duration / unit, None
 
 
 synthetic_1035i = clips / "dvcprohd-1035i60.dif"
 synthetic_1035i.write_bytes(build_stream(dif.DVCPROHD_1035I60, 20))
 
-# name, feed, stream format, 50 Hz, AV/C signal mode, extension, ffprobe
+# name, feed (clip, unit bytes, units/s, DIF profile or None for HDV),
+# stream format, 50 Hz, AV/C signal mode, extension, ffprobe
 # (container, codec, tag, width, height) or None, MP4 export expected
 CASES = [
     ("dv25-ntsc", dif_feed(dif_clip("dv25-ntsc", "720x480", "30000/1001", "yuv411p"), dif.DV25_525),
      "dv", False, 0x00, ".mov", ("mov", "dvvideo", "dvc ", 720, 480), True),
     ("dv25-pal", dif_feed(dif_clip("dv25-pal", "720x576", "25", "yuv420p"), dif.DV25_625),
      "dv", True, 0x80, ".mov", ("mov", "dvvideo", "dvcp", 720, 576), True),
+    # ffmpeg's dvvideo encoder makes DVCPRO50 from 4:2:2 at SD sizes. It is
+    # still stream format "dv"; only the DIF profile gives the 0x74/0xF4 mode.
+    ("dvcpro50-ntsc", dif_feed(dif_clip("dvcpro50-ntsc", "720x480", "30000/1001", "yuv422p"), dif.DVCPRO50_525),
+     "dv", False, 0x74, ".mov", ("mov", "dvvideo", "dv5n", 720, 480), True),
+    ("dvcpro50-pal", dif_feed(dif_clip("dvcpro50-pal", "720x576", "25", "yuv422p"), dif.DVCPRO50_625),
+     "dv", True, 0xF4, ".mov", ("mov", "dvvideo", "dv5p", 720, 576), True),
     ("hdv-1080i60", ts_feed(hdv_clip("hdv-1080i60", "30000/1001", 15)),
      "hdv", False, 0x10, ".m2t", ("mpegts", "mpeg2video", None, 1440, 1080), True),
     ("hdv-1080i50", ts_feed(hdv_clip("hdv-1080i50", "25", 12)),
@@ -236,7 +244,7 @@ async def main():
         return await asyncio.to_thread(camera.send, frame)
 
     async def plug(feed, first_unit):
-        path, unit, rate = feed
+        path, unit, rate, _ = feed
         (tmp / "feed").write_text(f"{path} {unit} {rate} {first_unit}\n", encoding="utf-8")
         camera.plugged = True
         await until(lambda: daemon.dv.stream_format != "unknown", "stream classification")
@@ -262,6 +270,7 @@ async def main():
             await until(lambda: daemon.dv.stream_is_50hz is not None, "HDV frame rate")
         assert daemon.dv.stream_format == stream_format, (name, daemon.dv.stream_format)
         assert daemon.dv.stream_is_50hz is fifty_hz, (name, daemon.dv.stream_is_50hz)
+        assert daemon.dv.dif_profile == feed[3], (name, daemon.dv.dif_profile)
         state = await get_state()
         assert state["camera"]["connected"] and state["camera"]["format"] == stream_format, (name, state["camera"])
         assert state["camera"]["capture_extension"] == extension.lstrip("."), (name, state["camera"])
@@ -355,4 +364,4 @@ asyncio.run(main())
 print(f"simulation took {time.monotonic() - started:.1f}s")
 PY
 
-echo "ok - simulated camera records DV, HDV and DVCPRO HD end to end through the daemon and the REC trigger"
+echo "ok - simulated camera records DV, DVCPRO50, HDV and DVCPRO HD end to end through the daemon and the REC trigger"
