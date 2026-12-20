@@ -375,7 +375,7 @@ assert dif.parse_cip(b"\x00" * 4) is None
 assert dif.parse_cip(dif.build_cip(0, 0x70)).stype == 0x1C
 assert dif.CIP_STYPE_NAMES[dif.parse_cip(dif.build_cip(0, 0xF4)).stype].startswith("DVCPRO50")
 from dif_synth import packetize
-assert {dif.parse_cip(packet).fn for packet in packetize(b"\x00" * 480 * 40, 4, 0x70)} == {0}
+assert {dif.parse_cip(packet).fn for packet in packetize(b"\x00" * 480 * 40, 4, 0x70)} == {2}
 
 assert dif.parse_dvgrab_signal_mode("AV/C output signal mode 0x70 (response 0x0c207870)") == 0x70
 assert dif.parse_dvgrab_signal_mode("Capture Started") is None

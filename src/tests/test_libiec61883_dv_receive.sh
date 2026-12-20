@@ -2,6 +2,8 @@
 # Compiles libiec61883's DV receive path (src/dv.c) against a stub libraw1394
 # and feeds it synthetic IEC 61883 CIP packets, once unpatched and once with
 # the Buildroot patches from src/buildroot/external/package/libiec61883/.
+# dvgrab uses this receiver for DV25 always, and for DVCPRO50/HD only when its
+# start-up probe saw no packets or CIP FN 0 (see the patch description).
 # Needs the libiec61883-1.2.0 tarball (the Buildroot download): set
 # EQUIP1_LIBIEC61883_TARBALL, or BR2_DL_DIR; skipped when neither is found.
 set -euo pipefail
@@ -166,7 +168,7 @@ PYTHONPATH=src:src/tests HARNESS_DIR="$tmp" python3 - <<'PY' || fail "patched li
 import os
 import struct
 import subprocess
-from dif_synth import build_stream, packetize
+from dif_synth import CAMERA_FN, build_cip, build_stream, packetize
 from equip1d import dif
 
 tmp = os.environ["HARNESS_DIR"]
@@ -196,21 +198,26 @@ for profile, blocks, fdf in cases:
     frames_in = 3
     # One extra frame: the framer emits a frame when the next one starts.
     stream = build_stream(profile, frames_in + 1, seed=blocks)
-    packets = packetize(stream, blocks, fdf)
-    patched, stats = run("patched", packets)
-    assert stats["max_packet"] == "1928", stats
-    assert len(patched) == frames_in, (profile.name, len(patched))
-    for index, (frame, complete) in enumerate(patched):
-        expected = stream[index * profile.frame_bytes:(index + 1) * profile.frame_bytes]
-        assert len(frame) == profile.frame_bytes, (profile.name, index, len(frame))
-        assert complete == 1 and frame == expected, (profile.name, index)
-    original, _ = run("orig", packets)
-    if blocks == 1:
-        # 25 Mb/s DV is framed exactly as before.
-        assert original == patched, profile.name
-    else:
-        # Unpatched: every 968/1928-byte packet is dropped, nothing arrives.
-        assert original == [], (profile.name, len(original))
+    # dvgrab sends FN 1/2 streams (what cameras send) to its own raw iso
+    # receiver and only falls back to this one when its start-up probe saw
+    # no packets, or for FN 0: the block count must come from the packet
+    # size alone, whatever FN says.
+    for fn in sorted({CAMERA_FN[blocks], 0}):
+        packets = packetize(stream, blocks, fdf, fn=fn)
+        patched, stats = run("patched", packets)
+        assert stats["max_packet"] == "1928", stats
+        assert len(patched) == frames_in, (profile.name, fn, len(patched))
+        for index, (frame, complete) in enumerate(patched):
+            expected = stream[index * profile.frame_bytes:(index + 1) * profile.frame_bytes]
+            assert len(frame) == profile.frame_bytes, (profile.name, fn, index, len(frame))
+            assert complete == 1 and frame == expected, (profile.name, fn, index)
+        original, _ = run("orig", packets)
+        if blocks == 1:
+            # 25 Mb/s DV is framed exactly as before.
+            assert original == patched, profile.name
+        else:
+            # Unpatched: every 968/1928-byte packet is dropped, nothing arrives.
+            assert original == [], (profile.name, fn, len(original))
 
 # Lost packets mark the frame incomplete (dvgrab reports "damaged frame").
 profile = dif.DVCPROHD_1080I50
@@ -225,7 +232,7 @@ assert frames[1][0] == stream[profile.frame_bytes:2 * profile.frame_bytes]
 # of sequence 11, channel 3 would end 400 bytes beyond it (caught by ASan with
 # EQUIP1_HARNESS_ASAN=1, otherwise by the frames that follow staying intact).
 block = bytes([0x97, 0xBB, 134]) + bytes(477)  # one 480-byte data block
-bad = dif.build_cip(0, 0xF0, 2) + block * 4
+bad = build_cip(0, 0xF0, 2) + block * 4
 packets = packetize(stream, 4, 0xF0, empty_every=0)
 frames, stats = run("patched", packets[:2] + [bad] + packets[2:])
 assert [complete for _, complete in frames] == [0, 1], [complete for _, complete in frames]

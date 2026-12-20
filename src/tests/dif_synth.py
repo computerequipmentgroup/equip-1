@@ -106,11 +106,27 @@ def build_stream(profile: dif.DifProfile, frames: int, seed: int = 0, **kwargs) 
     return b"".join(build_frame(profile, seed=seed + index, **kwargs) for index in range(frames))
 
 
+CIP_DATA_BLOCK_BYTES = 480
+# CIP FN per data blocks per packet as real cameras send it: DVCPRO50 968-byte
+# packets carry FN 1 and DVCPRO HD 1928-byte packets FN 2, both with DBS 0x78
+# (rpster/dvgrab 1f89481 and 40a0cbd, Panasonic AG-HVX200). DV25 has FN 0.
+CAMERA_FN = {1: 0, 2: 1, 4: 2}
+
+
+def build_cip(dbc: int, fdf: int, fn: int = 0, sid: int = 0, syt: int = 0xFFFF) -> bytes:
+    """Two-quadlet DV CIP header: DBS 120 quadlets, FMT 0 (IEC 61883-1/-2)."""
+
+    return bytes(
+        [sid & 0x3F, 0x78, (fn & 0x03) << 6, dbc & 0xFF, 0x80, fdf & 0xFF, (syt >> 8) & 0xFF, syt & 0xFF]
+    )
+
+
 def packetize(
     stream: bytes,
     blocks_per_packet: int,
     fdf: int,
     *,
+    fn: int | None = None,
     empty_every: int = 15,
     drop: set[int] | None = None,
 ) -> list[bytes]:
@@ -119,19 +135,19 @@ def packetize(
     An 8-byte empty packet is inserted every ``empty_every`` data packets, as
     cameras do to match the 8000 Hz cycle rate. ``drop`` lists data packet
     indexes to leave out (to provoke incomplete frames). DBC advances by the
-    number of data blocks, as IEC 61883-1 requires. FN (fraction number) is 0
-    at every rate: a 480-byte DIF source packet is never split, the faster
-    rates just carry more of them per cycle.
+    number of data blocks, as IEC 61883-1 requires. ``fn`` defaults to what
+    real cameras send (``CAMERA_FN``).
     """
 
-    fn = 0
-    size = blocks_per_packet * dif.CIP_DATA_BLOCK_BYTES
+    if fn is None:
+        fn = CAMERA_FN[blocks_per_packet]
+    size = blocks_per_packet * CIP_DATA_BLOCK_BYTES
     packets: list[bytes] = []
     dbc = 0
     for index, start in enumerate(range(0, len(stream), size)):
         if empty_every and index % empty_every == 0:
-            packets.append(dif.build_cip(dbc, fdf, fn))
+            packets.append(build_cip(dbc, fdf, fn))
         if not drop or index not in drop:
-            packets.append(dif.build_cip(dbc, fdf, fn) + stream[start : start + size])
+            packets.append(build_cip(dbc, fdf, fn) + stream[start : start + size])
         dbc = (dbc + blocks_per_packet) & 0xFF
     return packets
