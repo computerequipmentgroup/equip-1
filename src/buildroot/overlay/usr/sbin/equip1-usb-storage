@@ -75,6 +75,13 @@ partition_number() {
 }
 
 data_part_from_rootfs_disk() {
+    # S15data records the SD recordings partition it selected this boot (it
+    # may not be the entry after rootfs on a card a computer repartitioned).
+    selected="$(cat /run/equip1-sd-data-part 2>/dev/null || true)"
+    if [ -n "$selected" ] && [ -b "$selected" ]; then
+        echo "$selected"
+        return 0
+    fi
     rootdev="$(root_part_from_rootfs)"
     [ -n "$rootdev" ] || return 1
     disk="$(partition_disk "$rootdev")"
@@ -129,6 +136,15 @@ blkid_field() {
     blkid "$part" 2>/dev/null | sed -n "s/.*$field=\"\([^\"]*\)\".*/\1/p" | head -1
 }
 
+# mount -t type for a data partition: exFAT, or FAT on a card formatted by a
+# computer (S15data keeps a FAT volume that already holds files).
+data_fstype() {
+    case "$(blkid_field TYPE "$1")" in
+        vfat|fat|fat16|fat32|msdos) echo vfat ;;
+        *)                          echo exfat ;;
+    esac
+}
+
 check_data_part() {
     part="$1"
     [ -b "$part" ] || { log "Data partition not found: $part"; return 1; }
@@ -138,14 +154,15 @@ check_data_part() {
     if [ -z "$type" ]; then
         mounted_type="$(awk -v p="$part" '$1 == p { print $3; exit }' /proc/mounts 2>/dev/null || true)"
         [ "$mounted_type" = "exfat" ] && type="exfat"
+        [ "$mounted_type" = "vfat" ] && type="vfat"
     fi
-    if [ -n "$type" ] && [ "$type" != "exfat" ]; then
-        log "Refusing to export $part: expected exfat, got '${type:-unknown}'"
+    if [ -n "$type" ] && [ "$type" != "exfat" ] && [ "$type" != "vfat" ]; then
+        log "Refusing to export $part: expected exfat or vfat, got '${type:-unknown}'"
         return 1
     fi
     if [ "$label" != "EQUIP1" ]; then
-        if [ "$type" = "exfat" ]; then
-            log "Warning: exporting exFAT data partition $part without EQUIP1 label (label '${label:-none}')"
+        if [ "$type" = "exfat" ] || [ "$type" = "vfat" ]; then
+            log "Warning: exporting $type data partition $part without EQUIP1 label (label '${label:-none}')"
         elif [ "${EQUIP1_USB_STORAGE_ALLOW_UNLABELED:-0}" != "1" ]; then
             log "Refusing to export $part: expected exfat or label EQUIP1, got type '${type:-unknown}' label '${label:-none}'"
             return 1
@@ -207,7 +224,7 @@ remount_data() {
     [ -n "$part" ] && [ -b "$part" ] || return 1
     mkdir -p "$DATA_MNT" 2>/dev/null || true
     if ! grep -q " $DATA_MNT " /proc/mounts 2>/dev/null; then
-        mount -t exfat -o "$MOUNT_OPTS" "$part" "$DATA_MNT" || return 1
+        mount -t "$(data_fstype "$part")" -o "$MOUNT_OPTS" "$part" "$DATA_MNT" || return 1
     fi
     mkdir -p "$DATA_MNT/captures" 2>/dev/null || true
 }
@@ -304,7 +321,7 @@ stop_mode() {
     remove_gadget
 
     if [ -n "$part" ] && [ -b "$part" ]; then
-        if command -v fsck.exfat >/dev/null 2>&1 && [ "${EQUIP1_USB_STORAGE_SKIP_FSCK:-0}" != "1" ]; then
+        if [ "$(data_fstype "$part")" = exfat ] && command -v fsck.exfat >/dev/null 2>&1 && [ "${EQUIP1_USB_STORAGE_SKIP_FSCK:-0}" != "1" ]; then
             log "Checking exFAT filesystem on $part"
             fsck.exfat -a "$part" >>"$LOGFILE" 2>&1 || true
         fi

@@ -99,6 +99,13 @@ partition_number() {
 }
 
 sd_data_part_from_rootfs_disk() {
+    # S15data records the SD recordings partition it selected this boot (it
+    # may not be the entry after rootfs on a card a computer repartitioned).
+    selected="$(cat /run/equip1-sd-data-part 2>/dev/null || true)"
+    if [ -n "$selected" ] && [ -b "$selected" ]; then
+        echo "$selected"
+        return 0
+    fi
     rootdev="$(root_part_from_rootfs)"
     [ -n "$rootdev" ] || return 1
     disk="$(partition_disk "$rootdev")"
@@ -121,6 +128,15 @@ blkid_field() {
         *) [ -n "$value" ] && { echo "$value"; return 0; } ;;
     esac
     blkid "$part" 2>/dev/null | sed -n "s/.*$field=\"\([^\"]*\)\".*/\1/p" | head -1
+}
+
+# mount -t type for a data partition: exFAT, or FAT on a card formatted by a
+# computer (S15data keeps a FAT volume that already holds files).
+data_fstype() {
+    case "$(blkid_field TYPE "$1")" in
+        vfat|fat|fat16|fat32|msdos) echo vfat ;;
+        *)                          echo exfat ;;
+    esac
 }
 
 blkid_parts() {
@@ -285,12 +301,12 @@ mount_data_part() {
     log "mounting $source data partition $part at $DATA_MNT"
     MOUNT_ERR="/run/equip1-storage-switch.mount.err"
     : >"$MOUNT_ERR" 2>/dev/null || true
-    mount -t exfat -o "$MOUNT_OPTS" "$part" "$DATA_MNT" 2>"$MOUNT_ERR" &
+    mount -t "$(data_fstype "$part")" -o "$MOUNT_OPTS" "$part" "$DATA_MNT" 2>"$MOUNT_ERR" &
     MOUNT_PID=$!
     (
         sleep "$MOUNT_TIMEOUT"
         kill "$MOUNT_PID" 2>/dev/null || true
-        log "exfat mount timeout after ${MOUNT_TIMEOUT}s for $part"
+        log "mount timeout after ${MOUNT_TIMEOUT}s for $part"
     ) &
     TIMER_PID=$!
     wait "$MOUNT_PID" 2>/dev/null || true
