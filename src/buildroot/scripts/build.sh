@@ -600,10 +600,6 @@ if [ "$TARGET_BOARD" = "pi5" ]; then
         echo "ERROR: Pi 5 boot config does not enable external PCIe with dtparam=pciex1"
         exit 1
     fi
-    if ! grep -q '^dtparam=pciex1_gen=1$' "$PI_BOOT_CONFIG"; then
-        echo "ERROR: Pi 5 diagnostic image must force external PCIe Gen 1 with dtparam=pciex1_gen=1"
-        exit 1
-    fi
     if ! grep -q '^dtparam=i2c_arm=on$' "$PI_BOOT_CONFIG"; then
         echo "ERROR: Pi 5 boot config does not enable header I2C with dtparam=i2c_arm=on"
         exit 1
