@@ -23,6 +23,7 @@ const {
   watchUrl,
   createSidecar,
   deleteCapture,
+  setStarred,
 } = useEquip1Captures();
 const { system, error: systemError, load: loadSystem } = useEquip1System();
 const config = useRuntimeConfig();
@@ -98,15 +99,30 @@ const groupedCaptures = computed(() => {
         Number(b.primary?.modified_at || 0) - Number(a.primary?.modified_at || 0),
     );
 });
+const isGroupStarred = (group: { primary: Record<string, any> | null; sidecars: Record<string, any>[] }) =>
+  Boolean(group.primary?.starred || group.sidecars.some((sidecar) => sidecar.starred));
+const starredOnly = ref(false);
+const starredCaptureCount = computed(
+  () => groupedCaptures.value.filter((group) => isGroupStarred(group)).length,
+);
+const visibleCaptures = computed(() =>
+  starredOnly.value
+    ? groupedCaptures.value.filter((group) => isGroupStarred(group))
+    : groupedCaptures.value,
+);
 const capturePageSize = 6;
 const capturePage = ref(1);
 const capturePageCount = computed(() =>
-  Math.max(1, Math.ceil(groupedCaptures.value.length / capturePageSize)),
+  Math.max(1, Math.ceil(visibleCaptures.value.length / capturePageSize)),
 );
 const paginatedCaptures = computed(() => {
   const start = (capturePage.value - 1) * capturePageSize;
-  return groupedCaptures.value.slice(start, start + capturePageSize);
+  return visibleCaptures.value.slice(start, start + capturePageSize);
 });
+const toggleStarredOnly = () => {
+  starredOnly.value = !starredOnly.value;
+  setCapturePage(1);
+};
 const setCapturePage = (page: number) => {
   const next = Math.max(1, Math.min(capturePageCount.value, page));
   capturePage.value = next;
@@ -844,6 +860,16 @@ const createCaptureSidecar = async (capture: Record<string, any>) => {
       err?.data?.detail || err?.message || "Could not create conversion";
   }
 };
+const toggleCaptureStar = async (group: CaptureGroup) => {
+  if (!group.primary) return;
+  try {
+    actionError.value = null;
+    await setStarred(group.primary, !isGroupStarred(group));
+  } catch (err: any) {
+    actionError.value =
+      err?.data?.detail || err?.message || "Could not star capture";
+  }
+};
 const deleteCaptureItem = async (capture: Record<string, any>, related = false) => {
   const message = related
     ? `Delete ${capture.name} and its conversion?`
@@ -1028,40 +1054,64 @@ onMounted(async () => {
       </div>
       <template v-if="cardOpen('captures')">
         <p v-if="capturesError" class="error">{{ capturesError }}</p>
-        <div v-if="groupedCaptures.length" class="list captures-list">
+        <div v-if="groupedCaptures.length" class="capture-filter">
+          <button
+            type="button"
+            class="capture-page-button"
+            :class="{ active: starredOnly }"
+            :aria-pressed="starredOnly"
+            @click="toggleStarredOnly"
+          >
+            ★ Starred only ({{ starredCaptureCount }})
+          </button>
+        </div>
+        <div v-if="visibleCaptures.length" class="list captures-list">
           <div
             v-for="group in paginatedCaptures"
             :key="group.key"
             class="capture-group"
           >
-            <button
-              type="button"
-              class="row capture-row capture-row-button"
-              :class="{ open: openCaptureKey === group.key }"
-              :aria-expanded="openCaptureKey === group.key"
-              @click="toggleCaptureMenu(group.key)"
-            >
-              <div class="capture-thumb" aria-hidden="true">
-                <img
-                  v-if="captureThumbnailUrl(group.primary)"
-                  :src="captureThumbnailUrl(group.primary)"
-                  alt=""
-                  loading="lazy"
-                />
-                <span v-else></span>
-              </div>
-              <div class="row-main">
-                <span class="row-title">{{ group.primary?.name }}</span>
-                <div class="row-meta">
-                  {{ sizeGb(group.primary?.size_bytes || 0) }} ·
-                  {{ captureMinutes(group.primary) }} mins
-                  <span v-if="captureConversionStatus(group)"> · {{ captureConversionStatus(group) }}</span>
+            <div class="capture-row-line">
+              <button
+                type="button"
+                class="row capture-row capture-row-button"
+                :class="{ open: openCaptureKey === group.key }"
+                :aria-expanded="openCaptureKey === group.key"
+                @click="toggleCaptureMenu(group.key)"
+              >
+                <div class="capture-thumb" aria-hidden="true">
+                  <img
+                    v-if="captureThumbnailUrl(group.primary)"
+                    :src="captureThumbnailUrl(group.primary)"
+                    alt=""
+                    loading="lazy"
+                  />
+                  <span v-else></span>
                 </div>
-                <div class="row-meta">
-                  {{ modified(group.primary?.modified_at) }}
+                <div class="row-main">
+                  <span class="row-title">{{ group.primary?.name }}</span>
+                  <div class="row-meta">
+                    {{ sizeGb(group.primary?.size_bytes || 0) }} ·
+                    {{ captureMinutes(group.primary) }} mins
+                    <span v-if="captureConversionStatus(group)"> · {{ captureConversionStatus(group) }}</span>
+                  </div>
+                  <div class="row-meta">
+                    {{ modified(group.primary?.modified_at) }}
+                  </div>
                 </div>
-              </div>
-            </button>
+              </button>
+              <button
+                type="button"
+                class="capture-star"
+                :class="{ starred: isGroupStarred(group) }"
+                :aria-pressed="isGroupStarred(group)"
+                :aria-label="isGroupStarred(group) ? `Unstar ${group.primary?.name}` : `Star ${group.primary?.name}`"
+                :disabled="isMounting || mode === 'usb_transfer'"
+                @click.stop="toggleCaptureStar(group)"
+              >
+                {{ isGroupStarred(group) ? "★" : "☆" }}
+              </button>
+            </div>
             <div v-if="openCaptureKey === group.key" class="capture-menu">
               <div
                 v-if="watchingCaptureKey === group.key && watchTarget(group)"
@@ -1134,6 +1184,7 @@ onMounted(async () => {
           </button>
         </div>
         <p v-if="!groupedCaptures.length" class="empty no-captures-empty">No captures yet.</p>
+        <p v-else-if="!visibleCaptures.length" class="empty no-captures-empty">No starred clips yet. Tap ☆ on a clip, or press up/down on the device while recording.</p>
       </template>
     </article>
 
