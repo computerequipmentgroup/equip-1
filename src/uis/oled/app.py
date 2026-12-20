@@ -222,6 +222,24 @@ class OledApp:
         thread.start()
         return True
 
+    def toggle_star_async(self) -> None:
+        # Its own thread rather than command_async(): a stop-recording press
+        # right after the star must never be refused because a command
+        # thread is still busy.
+        thread = threading.Thread(target=self._toggle_star_worker, name="oled-toggle-star", daemon=True)
+        thread.start()
+
+    def _toggle_star_worker(self) -> None:
+        with self._api_lock:
+            result = self.api.command("toggle-star")
+            # Apply under the lock so this cannot land after (and overwrite)
+            # the state of a stop-recording queued behind it.
+            if result.ok and isinstance(result.data, dict) and "mode" in result.data:
+                self._set_state(result.data)
+        if not result.ok:
+            # A failed star is not worth an OLED error screen mid-take.
+            log(f"OLED toggle-star failed: {result.error}", level="warning")
+
     def _command_worker(self, name: str) -> None:
         try:
             self._run_command(name)
@@ -371,6 +389,14 @@ class OledApp:
         else:
             logical_up = events.down
             logical_down = events.up
+
+        if self._recording_active() and (logical_up or logical_down):
+            # While recording, up/down cannot navigate (the record screen is
+            # locked), so either one stars/unstars the clip being recorded.
+            # One toggle per poll, even if both edges arrive together.
+            self.buzzer.beep()
+            self.toggle_star_async()
+            logical_up = logical_down = False
 
         if logical_up:
             self.buzzer.beep()
