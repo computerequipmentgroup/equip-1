@@ -173,6 +173,11 @@ async def set_oled_rotation(payload: dict) -> dict:
     return await daemon.set_oled_rotate_180(payload.get("rotate_180", payload.get("enabled")))
 
 
+@app.post("/api/settings/follow-camera-tape")
+async def set_follow_camera_tape(payload: dict) -> dict:
+    return await daemon.set_follow_camera_tape(payload.get("enabled"))
+
+
 @app.post("/api/settings/lights")
 async def set_lights_settings(payload: dict) -> dict:
     if "enabled" in payload:

@@ -18,6 +18,11 @@ RECORDING_FORMAT_OPTIONS = ("dv", "mov", "avi")
 MP4_QUALITY_DEFAULT = "high"
 MP4_DEINTERLACE_DEFAULT = False
 MP4_QUALITY_OPTIONS = ("small", "balanced", "high", "max")
+# Follow the camera's tape REC (AV/C TRANSPORT STATE); see docs/follow-camera-tape.md.
+FOLLOW_CAMERA_TAPE_DEFAULT = False
+FOLLOW_CAMERA_TAPE_POLL_SECONDS_DEFAULT = 0.25
+FOLLOW_CAMERA_TAPE_DEBOUNCE_DEFAULT = 2
+FOLLOW_CAMERA_TAPE_NOTIFY_DEFAULT = True
 
 
 class Equip1Settings:
@@ -186,6 +191,40 @@ class Equip1Settings:
 
     def save_mp4_deinterlace(self, enabled: bool) -> None:
         self.save_value("recording", "mp4_deinterlace", _format_bool(enabled))
+
+    def load_follow_camera_tape(self) -> bool:
+        return self.get_bool(
+            "recording",
+            "follow_camera_tape",
+            FOLLOW_CAMERA_TAPE_DEFAULT,
+            env="EQUIP1_FOLLOW_CAMERA_TAPE",
+        )
+
+    def save_follow_camera_tape(self, enabled: bool) -> None:
+        self.save_value("recording", "follow_camera_tape", _format_bool(enabled))
+
+    def load_follow_camera_tape_tuning(self) -> tuple[float, int, bool]:
+        """(poll interval seconds, debounce count, try NOTIFY first)."""
+
+        interval = self.get_float(
+            "recording",
+            "follow_camera_tape_poll_seconds",
+            FOLLOW_CAMERA_TAPE_POLL_SECONDS_DEFAULT,
+            env="EQUIP1_FOLLOW_CAMERA_TAPE_POLL_SECONDS",
+        )
+        debounce = self.get_int(
+            "recording",
+            "follow_camera_tape_debounce",
+            FOLLOW_CAMERA_TAPE_DEBOUNCE_DEFAULT,
+            env="EQUIP1_FOLLOW_CAMERA_TAPE_DEBOUNCE",
+        )
+        notify = self.get_bool(
+            "recording",
+            "follow_camera_tape_notify",
+            FOLLOW_CAMERA_TAPE_NOTIFY_DEFAULT,
+            env="EQUIP1_FOLLOW_CAMERA_TAPE_NOTIFY",
+        )
+        return _clamp_float(interval, 0.05, 5.0), max(1, min(10, debounce)), notify
 
     def save_value(self, section: str, option: str, value: str) -> None:
         parser = self._read()

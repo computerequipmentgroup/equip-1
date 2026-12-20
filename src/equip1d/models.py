@@ -9,6 +9,7 @@ from .settings import (
     AUTO_CONVERT_MP4_MODE_DEFAULT,
     CAPTURE_FILENAME_PREFIX_DEFAULT,
     CAPTURE_FILENAME_TEMPLATE_DEFAULT,
+    FOLLOW_CAMERA_TAPE_DEFAULT,
     LIGHTS_BRIGHTNESS_DEFAULT,
     MP4_DEINTERLACE_DEFAULT,
     MP4_QUALITY_DEFAULT,
@@ -143,6 +144,22 @@ class SettingsState:
     hdmi_preview_enabled: bool = True
     oled_rotate_180: bool = False
     recording_format: str = RECORDING_FORMAT_DEFAULT
+    follow_camera_tape: bool = FOLLOW_CAMERA_TAPE_DEFAULT
+
+
+@dataclass
+class TapeFollowState:
+    # Follow the camera's tape REC. enabled is the saved setting; status is
+    # off | no_camera | notify | poll | unsupported | error; tape_state is the
+    # last transport mode read from the camera; following means the current
+    # recording was started by the tape and will stop with it.
+    enabled: bool = FOLLOW_CAMERA_TAPE_DEFAULT
+    status: str = "off"
+    tape_state: str | None = None
+    following: bool = False
+    device: str | None = None
+    transactions: int = 0
+    detail: str | None = None
 
 
 @dataclass
@@ -158,6 +175,7 @@ class DaemonState:
     capture_naming: CaptureNamingState = field(default_factory=CaptureNamingState)
     conversion: ConversionState = field(default_factory=ConversionState)
     settings: SettingsState = field(default_factory=SettingsState)
+    tape_follow: TapeFollowState = field(default_factory=TapeFollowState)
     error: ErrorState | None = None
     updated_at: str = field(default_factory=utc_now_iso)
 
