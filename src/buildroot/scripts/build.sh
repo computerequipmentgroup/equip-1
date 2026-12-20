@@ -214,6 +214,15 @@ stage_pisugar_manager() {
 
 stage_pisugar_manager
 
+if [ -n "${EQUIP1_BUILD_HOST:-}" ]; then
+    # Build on a Linux host over plain ssh, inside the Buildroot container
+    # (e.g. EQUIP1_BUILD_HOST=gumo@gumo-castle.nutria-scoville.ts.net). The
+    # host keeps the same layout as the VM home under ~/equip1-builder.
+    SSH_OPTS=""
+    DEST="$EQUIP1_BUILD_HOST:equip1-builder"
+    SSH="ssh $EQUIP1_BUILD_HOST docker run --rm -i -v \$HOME/equip1-builder:/home/node ${EQUIP1_BUILD_IMAGE:-equip1-buildroot:bookworm} env"
+    echo "==> Building on $EQUIP1_BUILD_HOST"
+else
 # Start VM if not running
 echo "==> Starting VM..."
 tart run --no-graphics "$VM_NAME" 2>/dev/null &
@@ -242,6 +251,8 @@ fi
 
 echo "==> VM IP: $VM_IP"
 SSH="ssh $SSH_OPTS admin@$VM_IP"
+DEST="admin@$VM_IP:~"
+fi
 
 run_build_attempt() {
     local attempt="$1"
@@ -262,17 +273,17 @@ run_build_attempt() {
         --exclude '/opt/equip1/lib/' \
         --exclude '/opt/equip1/.requirements.sha256' \
         -e "ssh $SSH_OPTS" \
-        "$OVERLAY_DIR/" admin@"$VM_IP":~/overlay/
+        "$OVERLAY_DIR/" "$DEST/overlay/"
 
     rsync -avz -e "ssh $SSH_OPTS" \
         "$BUILDROOT_DIR/configs/" "$BUILDROOT_DIR/dts/" \
-        admin@"$VM_IP":~/staging/
+        "$DEST/staging/"
 
     # br2-external tree with the vendored DV capture stack (dvgrab + libs)
     rsync -avz --delete -e "ssh $SSH_OPTS" \
-        "$BUILDROOT_DIR/external/" admin@"$VM_IP":~/external/
+        "$BUILDROOT_DIR/external/" "$DEST/external/"
 
-    scp $SSH_OPTS "$BUILDROOT_DIR/scripts/$POST_BUILD_SCRIPT" admin@"$VM_IP":~/staging/post-build.sh
+    scp $SSH_OPTS "$BUILDROOT_DIR/scripts/$POST_BUILD_SCRIPT" "$DEST/staging/post-build.sh"
 
     echo "==> Building on VM (attempt $attempt/$MAX_HEAL_ATTEMPTS)..."
     $SSH \
@@ -634,16 +645,18 @@ done
 
 echo "==> Copying image to host..."
 scp $SSH_OPTS \
-    admin@"$VM_IP":~/buildroot/output/images/sdcard.img \
+    "$DEST/buildroot/output/images/sdcard.img" \
     "$OUTPUT_DIR/sdcard.img"
 
 echo "==> Stopping VM..."
 # Flush the guest filesystem before stopping. tart stop can otherwise lose
 # recently-written files (truncated/0-byte), corrupting cached build state
 # (e.g. the AIC8800 git checkout) for the next run.
-$SSH 'sync; sync' 2>/dev/null || true
-tart stop "$VM_NAME" 2>/dev/null || true
-wait $VM_PID 2>/dev/null || true
+if [ -z "${EQUIP1_BUILD_HOST:-}" ]; then
+    $SSH 'sync; sync' 2>/dev/null || true
+    tart stop "$VM_NAME" 2>/dev/null || true
+    wait $VM_PID 2>/dev/null || true
+fi
 
 echo ""
 echo "==> Image ready: $OUTPUT_DIR/sdcard.img"
