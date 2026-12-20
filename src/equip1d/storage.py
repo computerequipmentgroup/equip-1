@@ -189,11 +189,13 @@ class StorageManager:
                 # Check the name before stat(): star marks and thumbnails are
                 # recognised from the directory listing alone, so starring
                 # costs no extra syscalls per clip.
+                if self._is_ignored_capture_path(path):
+                    continue
                 suffix = path.suffix.lower()
                 if suffix == STAR_EXTENSION:
                     starred_stems.add(path.stem)
                     continue
-                if suffix not in CAPTURE_EXTENSIONS or self._is_temporary_capture_path(path):
+                if suffix not in CAPTURE_EXTENSIONS:
                     continue
                 try:
                     file_stat = path.stat()
@@ -243,7 +245,7 @@ class StorageManager:
         if (
             not resolved_path.is_file()
             or resolved_path.suffix.lower() not in CAPTURE_EXTENSIONS
-            or self._is_temporary_capture_path(resolved_path)
+            or self._is_ignored_capture_path(resolved_path)
         ):
             return None
         return resolved_path
@@ -265,17 +267,17 @@ class StorageManager:
         if include_related and capture.suffix.lower() not in SIDECAR_EXTENSIONS:
             targets.extend(
                 path
-                for path in sorted(self.capture_dir.glob(f"{capture.stem}.*"))
+                for path in sorted(self.capture_dir.glob(f"{glob.escape(capture.stem)}.*"))
                 if path.is_file() and path.suffix.lower() in SIDECAR_EXTENSIONS
             )
         for target in targets:
             target.unlink(missing_ok=True)
-            self._thumbnail_path_for_capture(target).unlink(missing_ok=True)
-        # The star belongs to the take, not one file: deleting only the MP4
-        # export keeps the original starred; deleting the last file of the
-        # take removes the mark so a later clip with the same name starts
-        # unstarred.
+        # The thumbnail and the star belong to the take, not one file:
+        # deleting only the MP4 export keeps the original's thumbnail and
+        # star; deleting the last file of the take removes both so a later
+        # clip with the same name starts clean.
         if not self._stem_has_capture(capture.stem):
+            self._thumbnail_path_for_capture(capture).unlink(missing_ok=True)
             self._star_path(capture.stem).unlink(missing_ok=True)
             self._star_tmp_path(capture.stem).unlink(missing_ok=True)
         return True
@@ -555,8 +557,10 @@ class StorageManager:
             return None
 
     @staticmethod
-    def _is_temporary_capture_path(path: Path) -> bool:
-        return path.stem.endswith(".tmp")
+    def _is_ignored_capture_path(path: Path) -> bool:
+        # In-progress writes (`*.tmp.*`) and the AppleDouble `._*` files macOS
+        # leaves on exFAT after a USB mass-storage session.
+        return path.stem.endswith(".tmp") or path.name.startswith("._")
 
     def _thumbnail_path_for_capture(self, capture_path: Path) -> Path:
         return capture_path.with_suffix(THUMBNAIL_EXTENSION)

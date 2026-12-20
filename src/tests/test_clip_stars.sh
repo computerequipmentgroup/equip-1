@@ -455,4 +455,24 @@ else
   echo "   uv not found; REST API route test skipped (daemon methods are tested above)"
 fi
 
+PYTHONPATH=src python3 - <<'PY' || fail "MP4-only delete must keep the original's thumbnail; macOS ._ files must not list"
+import tempfile
+from pathlib import Path
+from equip1d.storage import StorageManager
+
+d = Path(tempfile.mkdtemp())
+for name in ("take.mov", "take.mp4", "take.jpg", "._take.mov", "._take.jpg", "._other.star", "x[1].mov", "x[1].mp4"):
+    (d / name).write_bytes(b"x")
+s = StorageManager(d)
+names = {c["name"] for c in s.list_captures()}
+assert names == {"take.mov", "take.mp4", "x[1].mov", "x[1].mp4"}, names
+assert s.capture_path("._take.mov") is None
+assert s.delete_capture("take.mp4")
+assert (d / "take.mov").exists() and (d / "take.jpg").exists(), "thumbnail of the remaining original was deleted"
+assert s.delete_capture("take.mov")
+assert not (d / "take.jpg").exists(), "thumbnail must go with the last file of the take"
+assert s.delete_capture("x[1].mov", include_related=True)
+assert not (d / "x[1].mp4").exists(), "related MP4 of a name with glob characters must be deleted too"
+PY
+
 echo "ok - clip stars: storage, crash safety, MP4/delete/rename, OLED buttons, API"
