@@ -6,10 +6,13 @@ config BR2_PACKAGE_DVGRAB
 	select BR2_PACKAGE_LIBIEC61883
 	select BR2_PACKAGE_LIBDV
 	help
-	  Capture DV and HDV video and audio from FireWire (IEEE 1394)
-	  camcorders, with AV/C transport control.
+	  Capture DV, DVCPRO50, DVCPRO HD and HDV video and audio from
+	  FireWire (IEEE 1394) camcorders, with AV/C transport control.
 
-	  https://sourceforge.net/projects/kino/
+	  Built from computerequipmentgroup/dvgrab, a fork of
+	  rpster/dvgrab (itself based on the Kino project's dvgrab).
+
+	  https://github.com/computerequipmentgroup/dvgrab
 
 comment "dvgrab needs a toolchain w/ C++"
 	depends on !BR2_INSTALL_LIBSTDCPP
