@@ -26,6 +26,10 @@ The default file is stored in the Buildroot overlay at `src/buildroot/overlay/et
 | `data_mount_options` | `EQUIP1_DATA_MOUNT_OPTS` | Mount options, normally `noatime` |
 | `auto_storage_switch` | `EQUIP1_AUTO_STORAGE_SWITCH` | Enable idle USB/SD automatic switching |
 | `auto_storage_cooldown_seconds` | `EQUIP1_AUTO_STORAGE_COOLDOWN_SECONDS` | Minimum spacing between auto-switch attempts |
+| `follow_camera_tape` | `EQUIP1_FOLLOW_CAMERA_TAPE` | Record while the camera's tape records: pressing REC on a tape camcorder starts Equip-1, record pause/stop ends that recording. Recordings started from the UI/OLED are never stopped by it. Default `false`; can change at any time, also while recording. See [Follow the camera's tape](follow-camera-tape.md) |
+| `follow_camera_tape_poll_seconds` | `EQUIP1_FOLLOW_CAMERA_TAPE_POLL_SECONDS` | STATUS poll interval used only when the camera does not support AV/C NOTIFY; default `0.25`, clamped to 0.05–5 |
+| `follow_camera_tape_debounce` | `EQUIP1_FOLLOW_CAMERA_TAPE_DEBOUNCE` | Agreeing transport answers needed before starting/stopping; default `2` |
+| `follow_camera_tape_notify` | `EQUIP1_FOLLOW_CAMERA_TAPE_NOTIFY` | Try AV/C NOTIFY first (`true`, default); `false` forces polling, for bring-up |
 | `normalize_dif_headers` | `EQUIP1_DV_NORMALIZE_DIF` | Enable DV DIF header normalization |
 | `recording_format` | `EQUIP1_RECORDING_FORMAT` | Full-quality DV recording container: `mov`, `dv`, or `avi`; default `mov` |
 | `auto_convert_mp4` | `EQUIP1_AUTO_CONVERT_MP4` | Legacy boolean for completed-capture sidecar `.mp4` conversion; `true` maps to the default `background` mode when no explicit mode is set; default `true` |
