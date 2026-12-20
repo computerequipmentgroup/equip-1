@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import os
 import shutil
 import subprocess
@@ -15,6 +16,15 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 from .settings import Equip1Settings
+
+
+def _version_key(tag: str) -> tuple[int, ...] | None:
+    """v1.2.3 -> (1, 2, 3, 1, 0); v1.2.3-rc4 -> (1, 2, 3, 0, 4)."""
+    match = re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)(?:-rc(\d+))?", tag.strip())
+    if not match:
+        return None
+    major, minor, patch, rc = match.groups()
+    return (int(major), int(minor), int(patch), 0 if rc else 1, int(rc or 0))
 
 
 class UpdateError(RuntimeError):
@@ -347,7 +357,15 @@ class AppUpdater:
         if latest is None or not latest.tag or not latest.asset_url:
             return False
         current_tag = str(current.get("tag") or current.get("version") or "")
-        return current_tag not in {latest.tag, f"v{latest.tag}", latest.tag.removeprefix("v")}
+        if current_tag.removeprefix("v") == latest.tag.removeprefix("v"):
+            return False
+        current_key, latest_key = _version_key(current_tag), _version_key(latest.tag)
+        # Only offer newer releases, so a pre-release (v0.3.0-rc1) is never
+        # "updated" back to the older latest release. Unparseable tags keep
+        # the old behaviour: any other tag is an update.
+        if current_key is None or latest_key is None:
+            return True
+        return latest_key > current_key
 
     @staticmethod
     def _schedule_restart() -> None:
