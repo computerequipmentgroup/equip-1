@@ -159,7 +159,7 @@ No camera or FireWire hardware was available while this was written. The tests (
 - the byte-level responder and libavc decoding of our answers;
 - the cdev ABI and the config ROM;
 - the listener loop against a scripted fake `/dev/fw*` backend on a simulated bus, where resets arrive late as in the kernel;
-- the daemon end to end with the real listener on that fake bus, with only the recorder, camera probe, storage and dvgrab stubbed: REC reaches `start_recording`, polls report UI-started recordings, storage full is REJECTED, a failed start is reported at once, boot advertises before a REC can start, shutdown closes the capture first, and late setup is retried only while idle;
+- the daemon end to end with the real listener on that fake bus, with only the recorder, camera probe, storage and dvgrab stubbed: REC reaches `start_recording`, polls report UI-started recordings, storage full is REJECTED, a failed start is reported at once, boot advertises before a REC can start, shutdown closes the capture first, late setup is retried only while idle, and a DVCPRO50 stream (DvSource set to `dv` with a DVCPRO50 profile, no ffmpeg needed) is answered `74`/`F4` in INPUT/OUTPUT SIGNAL MODE and `80 74`/`80 F4` in INPUT PLUG SIGNAL FORMAT;
 - DV and HDV 50 Hz detection in DvSource, and the signal mode the daemon derives from DvSource for DV25, DVCPRO50 and DVCPRO HD frames;
 - in `src/tests/test_simulated_camera.sh`, the whole daemon with ffmpeg-made DV25, DVCPRO50, HDV and DVCPRO HD clips, including the INPUT SIGNAL MODE and INPUT PLUG SIGNAL FORMAT answers for each.
 

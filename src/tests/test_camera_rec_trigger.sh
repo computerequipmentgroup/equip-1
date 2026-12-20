@@ -660,6 +660,7 @@ os.environ.pop("EQUIP1_CAMERA_REC_TRIGGER", None)
 os.environ["EQUIP1_DAEMON_DEBUG_LOG"] = os.path.join(tempfile.gettempdir(), "equip1-camera-trigger-test.log")
 
 from equip1d.camera import CameraProbe
+from equip1d import dif
 from equip1d.camera_trigger import CameraRecTrigger
 from equip1d.recorder import RecorderProcessState
 from equip1d.service import Equip1Daemon
@@ -777,6 +778,20 @@ with tempfile.TemporaryDirectory() as tmp:
 
         # 50 Hz HDV is answered with the 50 Hz HDV signal mode.
         assert await ask(local, camera, "01 20 79 FF", 1) == "0C 20 79 90"
+
+        # DVCPRO50 is stream format "dv" like DV25: only the DIF profile the
+        # daemon hands the target tells them apart (0x74/0xF4, plug 80 <mode>).
+        daemon.dv._stream_format = "dv"
+        for profile, mode in ((dif.DVCPRO50_625, "F4"), (dif.DVCPRO50_525, "74"), (dif.DV25_625, "80")):
+            daemon.dv._dif_profile = profile
+            await daemon.snapshot()
+            assert await ask(local, camera, "01 20 79 FF", 100) == f"0C 20 79 {mode}", profile.name
+            assert await ask(local, camera, "01 20 78 FF", 101) == f"0C 20 78 {mode}", profile.name
+            assert await ask(local, camera, "01 FF 19 00 FF FF FF FF", 102) == f"0C FF 19 00 80 {mode} 00 00", profile.name
+        daemon.dv._stream_format = "hdv"
+        daemon.dv._dif_profile = None
+        await daemon.snapshot()
+        assert await ask(local, camera, "01 20 79 FF", 103) == "0C 20 79 90"
 
         # A recording started from the UI: polls report it (no camera intent).
         await daemon.start_recording()
@@ -947,8 +962,6 @@ assert source.stream_is_50hz is None, "no scanning past the probe budget"
 assert HDV_RATE_PROBE_BYTES <= 16 * 1024 * 1024
 PY
 
-grep -q 'signal_mode_for_stream(self.dv.stream_format, self.dv.stream_is_50hz, self.dv.dif_profile)' src/equip1d/service.py \
-  || fail "the daemon must pass the DIF profile to the signal-mode answer (DVCPRO50)"
 grep -q '^camera_rec_trigger = false' src/buildroot/overlay/etc/equip1/equip-1.ini || fail "default INI must keep camera_rec_trigger off"
 grep -q 'EQUIP1_CAMERA_REC_TRIGGER recording camera_rec_trigger 0' src/buildroot/overlay/etc/init.d/S60equip1d || fail "init script must export the camera REC trigger default"
 grep -q '/api/settings/camera-rec-trigger' src/equip1d/api.py || fail "REST API must expose the camera REC trigger setting"
