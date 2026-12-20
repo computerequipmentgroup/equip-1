@@ -9,6 +9,7 @@ const {
   setLightsEnabled,
   setLightsBrightness,
   setRecordingFormat,
+  setPrerecordSeconds,
   setConversionSettings,
   setOledRotate180,
   setCaptureNaming,
@@ -259,6 +260,16 @@ const recordingFormat = computed(() =>
   String(deviceSettings.value.recording_format || "mov").toLowerCase(),
 );
 const recordingFormatOptions = ["dv", "mov", "avi"];
+const prerecordOptions = [0, 5, 10, 20, 30];
+const prerecordSeconds = computed(() => {
+  const seconds = Number(deviceSettings.value.prerecord_seconds ?? 10);
+  return Number.isFinite(seconds) ? seconds : 10;
+});
+const prerecordClampNote = computed(() => {
+  const status = state.value?.prerecord;
+  if (!status?.clamped || prerecordSeconds.value <= 0) return "";
+  return `Limited to ${Number(status.effective_seconds || 0).toFixed(1)} s by RAM`;
+});
 const oledRotate180 = computed(() =>
   Boolean(deviceSettings.value.oled_rotate_180),
 );
@@ -543,6 +554,9 @@ const toggleLightsEnabled = () => setLightsEnabled(!lightsEnabled.value);
 const selectRecordingFormat = (format: string) => {
   if (mode.value === "recording") return;
   setRecordingFormat(format);
+};
+const selectPrerecordSeconds = (seconds: number) => {
+  setPrerecordSeconds(seconds);
 };
 const toggleMp4Export = () => {
   const nextMode =
@@ -1157,6 +1171,29 @@ onMounted(async () => {
             </button>
           </div>
         </div>
+      </template>
+    </article>
+    <article class="card full-span">
+      <div class="card-top" @click="toggleCard('prerecord')">
+        <span class="card-title">Pre-record</span>
+      </div>
+      <template v-if="cardOpen('prerecord')">
+        <div class="setting-row">
+          <div class="actions five no-top">
+            <button
+              v-for="seconds in prerecordOptions"
+              :key="seconds"
+              type="button"
+              class="gloss-pill"
+              :class="{ 'gloss-green': prerecordSeconds === seconds }"
+              :aria-label="seconds ? `Pre-record ${seconds} seconds` : 'Pre-record off'"
+              @click="selectPrerecordSeconds(seconds)"
+            >
+              <span>{{ seconds ? `${seconds}s` : "Off" }}</span>
+            </button>
+          </div>
+        </div>
+        <p v-if="prerecordClampNote" class="empty">{{ prerecordClampNote }}</p>
       </template>
     </article>
     <article class="card full-span">

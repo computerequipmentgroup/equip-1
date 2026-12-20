@@ -437,11 +437,12 @@ class SettingsScreen(Screen):
     QUALITY_LABELS = {"small": "28", "balanced": "23", "high": "18", "max": "14"}
     MP4_MODE_OPTIONS = ("off", "foreground", "background")
     MP4_MODE_LABELS = {"off": "OFF", "foreground": "FG", "background": "BG"}
+    PRERECORD_OPTIONS = (0, 5, 10, 20, 30)
 
     def __init__(self) -> None:
         self.controlling = False
         self.selected = 0
-        self.base_options = ["LEDs", "OLED flip", "FORMAT", "MP4 export", "MP4 deint", "STORAGE auto", "HDMI preview"]
+        self.base_options = ["LEDs", "OLED flip", "FORMAT", "PRE-REC", "MP4 export", "MP4 deint", "STORAGE auto", "HDMI preview"]
 
     def _wifi_client_mode(self, state: dict[str, Any]) -> bool:
         network = state.get("network") or {}
@@ -481,6 +482,8 @@ class SettingsScreen(Screen):
         elif option == "FORMAT":
             if state.get("mode") != "recording":
                 app.set_setting("/settings/recording-format", {"format": self._next_recording_format(settings)})
+        elif option == "PRE-REC":
+            app.set_setting("/settings/prerecord", {"seconds": self._next_prerecord_seconds(settings)})
         elif option == "MP4 export":
             app.set_setting("/settings/conversion", self._next_mp4_export_payload(conversion))
         elif option == "MP4 deint":
@@ -542,6 +545,29 @@ class SettingsScreen(Screen):
             idx = 0
         return options[(idx + 1) % len(options)]
 
+    def _prerecord_seconds(self, settings: dict[str, Any]) -> int:
+        try:
+            return int(settings.get("prerecord_seconds", 10))
+        except (TypeError, ValueError):
+            return 10
+
+    def _next_prerecord_seconds(self, settings: dict[str, Any]) -> int:
+        current = self._prerecord_seconds(settings)
+        for seconds in self.PRERECORD_OPTIONS:
+            if seconds > current:
+                return seconds
+        return self.PRERECORD_OPTIONS[0]
+
+    def _prerecord_value(self, state: dict[str, Any]) -> str:
+        seconds = self._prerecord_seconds(state.get("settings") or {})
+        if seconds <= 0:
+            return "OFF"
+        prerecord = state.get("prerecord") or {}
+        if prerecord.get("clamped"):
+            # RAM-limited (e.g. DVCPRO HD on a 1 GB board): show what is kept.
+            return f"{int(float(prerecord.get('effective_seconds') or 0))}s!"
+        return f"{seconds}s"
+
     def _option_label(self, state: dict[str, Any], option: str | int) -> str:
         if isinstance(option, int):
             option = self._options(state)[option]
@@ -558,6 +584,8 @@ class SettingsScreen(Screen):
             return f"OLED flip [{'BL' if bool(settings.get('oled_rotate_180', False)) else 'BR'}]"
         if option == "FORMAT":
             return f"FORMAT [{self._recording_format_value(settings)}]"
+        if option == "PRE-REC":
+            return f"PRE-REC [{self._prerecord_value(state)}]"
         if option == "MP4 export":
             return f"MP4 export [{self._mp4_export_value(conversion)}]"
         if option == "MP4 deint":
