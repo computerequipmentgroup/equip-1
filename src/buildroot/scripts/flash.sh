@@ -55,7 +55,7 @@ echo "==> Unmounting $DISK..."
 diskutil unmountDisk "$DISK" || true
 
 if ! command -v sgdisk >/dev/null 2>&1; then
-    echo "ERROR: sgdisk is required to create and wipe the EQUIP1 recordings partition."
+    echo "ERROR: sgdisk is required to wipe old partition metadata and fix up the GPT."
     echo "       Install with: brew install gptfdisk"
     exit 1
 fi
@@ -73,36 +73,18 @@ echo "==> Flashing to $RAW_DISK..."
 sudo dd if="$IMAGE" of="$RAW_DISK" bs=1M status=progress
 sync
 
-# --- Create the recordings partition (exFAT) filling the rest of the card ---
-# The image only contains the ~1GB system partition; here we expand the GPT to
-# the full card and add a second partition formatted exFAT (readable on
-# macOS/Windows/Linux), labeled EQUIP1. Done on the unmounted card so it's clean.
-echo "==> Creating recordings partition (exFAT) on the rest of the card..."
+# --- Move the backup GPT to the end of the card ------------------------------
+# The image carries a small factory EQUIP1 volume as its last partition; on the
+# first boot Equip-1 grows it to the whole card and formats it exFAT (S15data).
+# Moving the backup GPT here keeps Windows from rewriting the table when the
+# card is plugged in (src/docs/sd-card-layout.md).
+echo "==> Moving the backup GPT to the end of the card..."
 diskutil unmountDisk "$DISK" >/dev/null 2>&1 || true
-sudo sgdisk -e "$DISK" >/dev/null 2>&1 || true          # expand GPT to full card
-sudo sgdisk -n 2:0:0 -t 2:0700 -c 2:recordings "$DISK"  # add partition 2 = MS basic data
-sync
-diskutil unmountDisk "$DISK" >/dev/null 2>&1 || true    # force macOS to re-read the table
-PART2="${DISK}s2"
-RAW_PART2="${RAW_DISK}s2"
-for _ in 1 2 3 4 5 6 7 8 9 10; do
-    [ -e "$PART2" ] && break
-    diskutil list "$DISK" >/dev/null 2>&1 || true
-    sleep 1
-done
-if [ ! -e "$PART2" ]; then
-    echo "ERROR: $PART2 did not appear; recordings partition was NOT formatted."
-    echo "       Refusing to continue because old captures/logs could remain."
-    exit 1
-fi
-
-echo "==> Formatting $PART2 as exFAT (label EQUIP1)..."
-diskutil unmount "$PART2" >/dev/null 2>&1 || true
-sudo newfs_exfat -v EQUIP1 "$RAW_PART2"
+sudo sgdisk -e "$DISK" >/dev/null
 sync
 
 echo "==> Ejecting..."
 diskutil eject "$DISK"
 
 echo "==> Done. Insert SD card into ROCK 2F and power on."
-echo "    The card now has: system partition + EQUIP1 (exFAT) recordings partition."
+echo "    The first boot expands the EQUIP1 recordings drive to the whole card."
