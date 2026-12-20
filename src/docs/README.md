@@ -11,6 +11,8 @@ This directory is the source-code documentation hub for Equip-1 / Firehat.
 - [MP4 export options](mp4-export.md) — post-recording sidecar export flow, OLED labels, quality presets, and settings/API values.
 - [User interfaces](uis.md) — OLED/buttons UI, browser dashboard, local designer, and static web build.
 - [Runtime settings](runtime-settings.md) — `/etc/equip1/equip-1.ini` sections and important environment overrides.
+- [Flashing the SD card](flashing.md) — user guide: tools, what to click when Windows asks, recovery.
+- [SD card layout](sd-card-layout.md) — partition layout, the Windows GPT-rewrite root cause, and what first boot does with each card state.
 - [Buildroot image](buildroot-image.md) — image build flow, rootfs overlay, init ordering, and package fragments.
 - [Development and optional services](development-and-services.md) — local daemon/UI workflows and Debian/Radxa systemd templates.
 
