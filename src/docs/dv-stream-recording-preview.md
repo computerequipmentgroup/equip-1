@@ -9,7 +9,7 @@ FireWire DV/HDV devices do not behave well when multiple processes compete for t
 Current design:
 
 1. When a camera is present, the daemon starts `dvgrab -buffers <n> -format raw -`.
-2. dvgrab uses AV/C to switch to HDV/MPEG-TS output for native HDV sources; otherwise it emits raw DIF frames (DV25, DVCPRO50 or DVCPRO HD; DVCPRO50/HD need the Buildroot dvgrab and libiec61883 patches, see [DVCPRO HD](dvcpro-hd.md)).
+2. dvgrab uses AV/C to switch to HDV/MPEG-TS output for native HDV sources; otherwise it emits raw DIF frames (DV25, DVCPRO50 or DVCPRO HD). Buildroot builds our dvgrab fork (computerequipmentgroup/dvgrab, from rpster/dvgrab), which receives DVCPRO50/HD itself; see [DVCPRO HD](dvcpro-hd.md).
 3. A dedicated OS thread drains the stdout pipe with blocking reads and classifies the first bytes as `dv`, `dvcprohd` or `hdv`. A DIF frame start (header, subcode, VAUX and audio blocks in their fixed order) is checked first and its VS pack gives the DIF profile (`DvSource.dif_profile`); only then is the probe searched for an MPEG-TS packet run.
 4. Recording is toggled by opening or closing a file sink on the already-flowing bytes.
 5. Preview subscribers receive copies through bounded queues.
@@ -64,6 +64,7 @@ Some camcorders emit DV DIF blocks that are playable but rejected by parts of `f
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `EQUIP1_DV_BUFFERS` | `50` | `dvgrab -buffers` ring size |
+| `EQUIP1_DVGRAB_DEBUG` | `0` | `1` adds `-debug all` to the dvgrab command (probe and receive-mode diagnostics in the debug log) |
 | `EQUIP1_DV_PIPE_BYTES` | `1048576` | Target kernel pipe size between `dvgrab` and reader; raised to at least 4 MiB once DVCPRO HD is detected |
 | `EQUIP1_DV_FORMAT_PROBE_BYTES` | `4096` | Minimum accumulated bytes before an unrecognized stream may default to DV; the default only happens after about 1.16 MB (two DVCPRO HD frames) without a DIF frame start or TS packet run |
 | `EQUIP1_DV_RECORD_QUEUE` | `2048` | Recording writer queue length |

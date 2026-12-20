@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # End to end with a real ffmpeg: DVCPRO HD clips made by ffmpeg's dvvideo
-# encoder go through DvSource._prepare_chunk in dvgrab-sized reads, the real
-# MOV recording command, MJPEG preview, thumbnails and MP4 export. Skipped
-# when ffmpeg/ffprobe are not installed.
+# encoder, with the header APT set to 4 as dvgrab writes it, go through
+# DvSource._prepare_chunk in dvgrab-sized reads, the real MOV recording
+# command, MJPEG preview, thumbnails and MP4 export. Skipped when
+# ffmpeg/ffprobe are not installed.
 set -euo pipefail
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
@@ -44,6 +45,19 @@ def encode(name, size, rate, audio, pix_fmt="yuv422p"):
     subprocess.run(command, check=True)
     return path.read_bytes()
 
+def decoded_md5s(data):
+    out = subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "dv", "-i", "pipe:0",
+                          "-map", "0:v", "-f", "framemd5", "-"], input=data, capture_output=True, check=True).stdout
+    return [line.split(b",")[-1].strip() for line in out.splitlines() if not line.startswith(b"#")]
+
+def as_dvgrab_writes(data):
+    # dvgrab forces APT 4 into every DVCPRO HD header block (ffmpeg writes 1).
+    data = bytearray(data)
+    for offset in range(0, len(data), 80):
+        if data[offset] >> 5 == dif.SCT_HEADER:
+            data[offset + 4] = (data[offset + 4] & 0xF8) | 4
+    return bytes(data)
+
 def probe(path):
     out = subprocess.run(
         ["ffprobe", "-v", "error", "-show_entries", "stream=codec_type,codec_tag_string,width,height,r_frame_rate",
@@ -60,7 +74,16 @@ cases = [
 ]
 storage = StorageManager(tmp / "captures")
 for name, size, rate, audio, profile, tag, frame_rate in cases:
-    raw = encode(name, size, rate, audio)
+    encoded = encode(name, size, rate, audio)
+    assert encoded[4] & 0x07 == 1, (name, encoded[4])
+    if not profile.progressive:
+        # For 1080i ffmpeg writes the header ID1 dvgrab sets per channel.
+        ids = [encoded[channel * profile.channel_bytes + 1] & 0x0F for channel in range(4)]
+        assert ids == [0x07, 0x0F, 0x03, 0x0B], (name, ids)
+    raw = as_dvgrab_writes(encoded)
+    # ffmpeg ignores APT for DVCPRO HD: the same pictures either way.
+    md5s = decoded_md5s(raw)
+    assert md5s and md5s == decoded_md5s(encoded), name
     source = DvSource()
     loop = Loop()
     prepared = bytearray()

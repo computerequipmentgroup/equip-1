@@ -129,6 +129,9 @@ class DvSource:
         # OS thread, but generous buffering still absorbs any drain hiccup so the
         # FireWire capture never underruns.
         self._buffers = os.environ.get("EQUIP1_DV_BUFFERS", "50")
+        # dvgrab -debug all: one-time probe results (CIP DBS/FN/FDF, channel,
+        # raw iso receive mode, DIF alignment) land in dvsource-debug.log.
+        self._dvgrab_debug = os.environ.get("EQUIP1_DVGRAB_DEBUG", "0").strip().lower() in {"1", "true", "yes", "on"}
         # Target kernel pipe size between dvgrab and our reader (bytes). Non-root
         # is capped at /proc/sys/fs/pipe-max-size, so we degrade gracefully.
         self._pipe_size = int(os.environ.get("EQUIP1_DV_PIPE_BYTES", str(1024 * 1024)))
@@ -149,6 +152,7 @@ class DvSource:
         # nibble that libavformat rejects as "Cannot find DV header". Normalise
         # only the DIF block ID byte at each 80-byte block boundary. Known-good
         # streams are unchanged; set EQUIP1_DV_NORMALIZE_DIF=0 to disable.
+        # ID1 and APT, which dvgrab rewrites for DVCPRO HD, are never touched.
         normalize_setting = os.environ.get("EQUIP1_DV_NORMALIZE_DIF", "1").strip().lower()
         self._normalize_dif_headers = normalize_setting not in {"0", "false", "no", "off"}
         self._dif_stream_offset = 0
@@ -188,6 +192,7 @@ class DvSource:
         # Cleared if a scanner ever raises: metadata is best effort and must
         # never stop the reader thread (and with it the recording).
         self._scan_dif_metadata = True
+        self._misaligned_logged = False
         self._latest_recording_datetime = None
         self._latest_timecode = None
         self._stream_format: StreamFormat = STREAM_FORMAT_UNKNOWN
@@ -200,8 +205,6 @@ class DvSource:
         self._hdv_fifty_hz: bool | None = None
         self._hdv_rate_probe_left = 0
         self._dif_profile: dif.DifProfile | None = None
-        # AV/C OUTPUT SIGNAL MODE as printed by the patched dvgrab (diagnostics).
-        self._avc_signal_mode: int | None = None
         self._format_probe = bytearray()
         # Sniff a small accumulated window before falling back to DV. This keeps
         # short first reads from permanently misclassifying native HDV/MPEG-TS as
@@ -250,10 +253,6 @@ class DvSource:
         return self._dif_profile
 
     @property
-    def avc_signal_mode(self) -> int | None:
-        return self._avc_signal_mode
-
-    @property
     def capture_extension(self) -> str:
         return ".m2t" if self._stream_format == STREAM_FORMAT_HDV else ".dv"
 
@@ -288,11 +287,11 @@ class DvSource:
         self._date_scanner = DvRecordingDateScanner()
         self._timecode_scanner = DvTimecodeScanner()
         self._scan_dif_metadata = True
+        self._misaligned_logged = False
         self._latest_recording_datetime = None
         self._latest_timecode = None
         self._stream_format = STREAM_FORMAT_UNKNOWN
         self._dif_profile = None
-        self._avc_signal_mode = None
         self._format_probe.clear()
         self._format_event = asyncio.Event()
         self._log("starting shared dvgrab DV/HDV source", always=True)
@@ -303,12 +302,7 @@ class DvSource:
         self._read_fd = read_fd
         try:
             proc = await asyncio.create_subprocess_exec(
-                self.dvgrab_bin,
-                "-buffers",
-                self._buffers,
-                "-format",
-                "raw",
-                "-",
+                *self._dvgrab_command(),
                 stdout=write_fd,
                 stderr=asyncio.subprocess.PIPE,
                 start_new_session=True,
@@ -326,6 +320,12 @@ class DvSource:
         thread.start()
         if proc.stderr is not None:
             self._stderr_task = asyncio.create_task(self._drain_stderr(proc.stderr))
+
+    def _dvgrab_command(self) -> list[str]:
+        command = [self.dvgrab_bin, "-buffers", self._buffers]
+        if self._dvgrab_debug:
+            command += ["-debug", "all"]
+        return command + ["-format", "raw", "-"]
 
     def _set_pipe_size(self, fd: int, size: int | None = None) -> None:
         setter = getattr(fcntl, "F_SETPIPE_SZ", None)
@@ -503,6 +503,12 @@ class DvSource:
         scanned = self._timecode_scanner.profile
         if scanned is not None and scanned != self._dif_profile:
             self._on_dif_profile_change(scanned, loop)
+        if self._timecode_scanner.misaligned_units and not self._misaligned_logged:
+            # Diagnostics only: the bytes still go to the recording unchanged.
+            self._misaligned_logged = True
+            message = "DIF frames from dvgrab are no longer frame-aligned (lost isochronous packets?)"
+            loop.call_soon_threadsafe(log, f"dvsource: {message}", "warning")
+            loop.call_soon_threadsafe(self._log, message, True)
 
     def _probe_hdv_frame_rate(self, chunk: bytes) -> None:
         # Reader thread: bounded, C-speed, and it never alters the chunk. Any
@@ -891,8 +897,4 @@ class DvSource:
             if not line:
                 return
             text = line.decode(errors="replace").rstrip()
-            mode = dif.parse_dvgrab_signal_mode(text)
-            if mode is not None:
-                self._avc_signal_mode = mode
-                text = f"{text} [{dif.describe_signal_mode(mode)}]"
             self._log(f"dvgrab: {text}", always=True)

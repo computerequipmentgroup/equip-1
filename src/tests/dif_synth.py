@@ -47,7 +47,8 @@ def build_frame(
     arb: int = 0x0F,
     packs_channels: tuple[int, ...] = (0,),
 ) -> bytes:
-    """One DIF frame of ``profile`` (all channels, as dvgrab writes it).
+    """One DIF frame of ``profile`` (all channels, as dvgrab writes it:
+    channels in order, header ID1 per channel, see equip1d.dif).
 
     ``channels`` overrides the channel count (to build broken frames),
     ``vs_pc3`` the VS STYPE byte, ``arb`` the low nibble of every ID0 (0 mimics
@@ -60,7 +61,12 @@ def build_frame(
     nseq = profile.sequences
     dsf = 0x80 if profile.fifty_hz else 0x00
     if apt is None:
-        apt = 1 if profile.channels > 1 or profile.hd else 0
+        # What dvgrab writes: it forces APT 4 into DVCPRO HD header blocks
+        # (byte 4 only; the camera and ffmpeg's encoder use 1) and leaves
+        # DVCPRO50 at 1.
+        apt = 4 if profile.hd else 1 if profile.channels > 1 else 0
+    # AP1-AP3 (bytes 5-7) as the camera sends them; dvgrab leaves them alone.
+    ap = 1 if profile.channels > 1 or profile.hd else apt
     pc3 = VS_PC3.get(profile.name, 0xC0) if vs_pc3 is None else vs_pc3
     out = bytearray()
     for channel in range(nchan):
@@ -73,7 +79,7 @@ def build_frame(
                 if position == 0:
                     block[0:3] = bytes([0x10 | arb, ident, 0])
                     block[3] = dsf | 0x3F
-                    block[4:8] = bytes([0xF8 | apt, 0x78 | apt, 0x78 | apt, 0x78 | apt])
+                    block[4:8] = bytes([0xF8 | apt, 0x78 | ap, 0x78 | ap, 0x78 | ap])
                     block[8:] = b"\xff" * 72
                 elif position in (1, 2):
                     block[0:3] = bytes([0x30 | arb, ident, position - 1])
@@ -106,11 +112,27 @@ def build_stream(profile: dif.DifProfile, frames: int, seed: int = 0, **kwargs) 
     return b"".join(build_frame(profile, seed=seed + index, **kwargs) for index in range(frames))
 
 
+CIP_DATA_BLOCK_BYTES = 480
+# CIP FN per data blocks per packet as real cameras send it: DVCPRO50 968-byte
+# packets carry FN 1 and DVCPRO HD 1928-byte packets FN 2, both with DBS 0x78
+# (rpster/dvgrab 1f89481 and 40a0cbd, Panasonic AG-HVX200). DV25 has FN 0.
+CAMERA_FN = {1: 0, 2: 1, 4: 2}
+
+
+def build_cip(dbc: int, fdf: int, fn: int = 0, sid: int = 0, syt: int = 0xFFFF) -> bytes:
+    """Two-quadlet DV CIP header: DBS 120 quadlets, FMT 0 (IEC 61883-1/-2)."""
+
+    return bytes(
+        [sid & 0x3F, 0x78, (fn & 0x03) << 6, dbc & 0xFF, 0x80, fdf & 0xFF, (syt >> 8) & 0xFF, syt & 0xFF]
+    )
+
+
 def packetize(
     stream: bytes,
     blocks_per_packet: int,
     fdf: int,
     *,
+    fn: int | None = None,
     empty_every: int = 15,
     drop: set[int] | None = None,
 ) -> list[bytes]:
@@ -119,19 +141,19 @@ def packetize(
     An 8-byte empty packet is inserted every ``empty_every`` data packets, as
     cameras do to match the 8000 Hz cycle rate. ``drop`` lists data packet
     indexes to leave out (to provoke incomplete frames). DBC advances by the
-    number of data blocks, as IEC 61883-1 requires. FN (fraction number) is 0
-    at every rate: a 480-byte DIF source packet is never split, the faster
-    rates just carry more of them per cycle.
+    number of data blocks, as IEC 61883-1 requires. ``fn`` defaults to what
+    real cameras send (``CAMERA_FN``).
     """
 
-    fn = 0
-    size = blocks_per_packet * dif.CIP_DATA_BLOCK_BYTES
+    if fn is None:
+        fn = CAMERA_FN[blocks_per_packet]
+    size = blocks_per_packet * CIP_DATA_BLOCK_BYTES
     packets: list[bytes] = []
     dbc = 0
     for index, start in enumerate(range(0, len(stream), size)):
         if empty_every and index % empty_every == 0:
-            packets.append(dif.build_cip(dbc, fdf, fn))
+            packets.append(build_cip(dbc, fdf, fn))
         if not drop or index not in drop:
-            packets.append(dif.build_cip(dbc, fdf, fn) + stream[start : start + size])
+            packets.append(build_cip(dbc, fdf, fn) + stream[start : start + size])
         dbc = (dbc + blocks_per_packet) & 0xFF
     return packets

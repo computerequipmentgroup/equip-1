@@ -17,6 +17,13 @@ receive buffer was too small to hold them in the first place.
 - grow the frame buffer to 576000 bytes and refuse writes past its end
   for damaged block numbers
 
+dvgrab (the computerequipmentgroup fork) receives DVCPRO50/DVCPRO HD on its
+own raw isochronous handler when its start-up probe sees CIP FN 1 or 2, as
+real cameras send. It falls back to this DV receiver when the probe sees no
+packets (the camera was not streaming yet when dvgrab started) or FN 0, so
+this keeps those cases working instead of dropping every packet. The packet
+size, not FN, gives the block count here.
+
 Signed-off-by: xwillorg <fwillen@gmail.com>
 ---
 --- a/src/iec61883-private.h

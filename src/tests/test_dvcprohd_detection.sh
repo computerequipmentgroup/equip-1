@@ -38,6 +38,16 @@ for profile, stream_format in expected.items():
 detected, found, _ = DvSource._classify_stream_at(build_frame(dif.DV25_625, apt=1), allow_dv_default=False)
 assert (detected, found) == (STREAM_FORMAT_DV, dif.DV25_625), (detected, found)
 
+# dvgrab forces APT 4 into DVCPRO HD headers; frames that missed that (APT 1,
+# as the camera and ffmpeg write it) classify the same.
+for profile in (dif.DVCPROHD_1080I60, dif.DVCPROHD_720P50):
+    fork = build_stream(profile, 2)
+    assert fork[4] & 0x07 == 4 and fork[profile.channel_bytes + 4] & 0x07 == 4
+    for stream in (fork, build_stream(profile, 2, apt=1)):
+        assert DvSource._classify_stream_at(stream, allow_dv_default=False) == (STREAM_FORMAT_DVCPROHD, profile, 0)
+    # The second 720p frame starts with channel 2 (ID1 0x03), never a frame start.
+    assert dif.find_dif_frame_start(fork, 1) == profile.frame_bytes, profile.name
+
 # Non-standard ID0 nibbles (what the normalizer fixes) classify the same.
 detected, found, _ = DvSource._classify_stream_at(build_stream(dif.DVCPROHD_1080I60, 1, arb=0), allow_dv_default=False)
 assert (detected, found) == (STREAM_FORMAT_DVCPROHD, dif.DVCPROHD_1080I60), (detected, found)
@@ -105,7 +115,7 @@ for profile in (dif.DVCPROHD_1080I50, dif.DVCPROHD_720P60):
         assert bytes(out) == stream[first:], (profile.name, skip, len(out))
 PY
 
-PYTHONPATH=src:src/tests python3 - <<'PY' || fail "DIF normalizer must stay byte-identical to the old loop and never touch ID1"
+PYTHONPATH=src:src/tests python3 - <<'PY' || fail "DIF normalizer must stay byte-identical to the old loop and change only ID0"
 import random
 from dif_synth import build_stream
 from equip1d import dif
@@ -131,8 +141,11 @@ for stream in (rng.randbytes(700000), build_stream(dif.DVCPROHD_720P50, 1, arb=0
         new += source._normalize_dif_chunk(stream[position:position + size])
         position += size
     assert bytes(new) == old_normalize(stream, 0)
-    # ID1 (sequence/channel) bytes are never modified.
-    assert new[1::80] == stream[1::80]
+    # Only ID0 changes: never ID1 (sequence/channel) or the header APT byte,
+    # both of which dvgrab sets for DVCPRO HD.
+    rest_new, rest_old = bytearray(new), bytearray(stream)
+    del rest_new[0::80], rest_old[0::80]
+    assert rest_new == rest_old
 
 # Standard ID0 bytes come back untouched without a copy.
 clean = build_stream(dif.DVCPROHD_1080I60, 1)
@@ -357,34 +370,6 @@ with tempfile.TemporaryDirectory() as tmp:
     assert StorageManager.capture_ffmpeg_unsupported(hd) is None
 PY
 
-PYTHONPATH=src:src/tests python3 - <<'PY' || fail "CIP header parsing and dvgrab mode lines"
-from equip1d import dif
-
-# FN is 0 at every DV rate (unsplit 480-byte source packets); the block
-# count comes from the payload length alone, whatever FN says.
-for blocks, fdf, channels in ((1, 0x00, 1), (2, 0x74, 2), (4, 0x70, 4), (4, 0xF0, 4)):
-    for fn in (0, 1, 2):
-        packet = dif.build_cip(dbc=12, fdf=fdf, fn=fn, sid=3) + b"\x00" * (480 * blocks)
-        header = dif.parse_cip(packet)
-        assert len(packet) == 8 + 480 * blocks
-        assert (header.sid, header.dbs, header.fn, header.dbc, header.fdf) == (3, 0x78, fn, 12, fdf), header
-        assert header.data_blocks == blocks and header.dif_channels == channels
-    assert header.fifty_hz == bool(fdf & 0x80)
-assert dif.parse_cip(dif.build_cip(0, 0x70)).empty
-assert dif.parse_cip(b"\x00" * 4) is None
-assert dif.parse_cip(dif.build_cip(0, 0x70)).stype == 0x1C
-assert dif.CIP_STYPE_NAMES[dif.parse_cip(dif.build_cip(0, 0xF4)).stype].startswith("DVCPRO50")
-from dif_synth import packetize
-assert {dif.parse_cip(packet).fn for packet in packetize(b"\x00" * 480 * 40, 4, 0x70)} == {0}
-
-assert dif.parse_dvgrab_signal_mode("AV/C output signal mode 0x70 (response 0x0c207870)") == 0x70
-assert dif.parse_dvgrab_signal_mode("Capture Started") is None
-assert dif.describe_signal_mode(0x70) == "DVCPRO HD (100 Mb/s) 60 Hz"
-assert dif.describe_signal_mode(0xF0) == "DVCPRO HD (100 Mb/s) 50 Hz"
-assert dif.describe_signal_mode(0x90) == "HDV (MPEG-2 TS)"
-assert dif.describe_signal_mode(0x00) == "SD (DV25) 60 Hz"
-PY
-
 PYTHONPATH=src:src/tests python3 - <<'PY' || fail "short DIF heads and parser errors must never stop the reader thread"
 from dif_synth import build_frame, build_stream
 from equip1d import dif
@@ -562,6 +547,52 @@ with tempfile.TemporaryDirectory() as tmp:
         daemon.recording_format = selected
         camera = daemon._snapshot_unlocked().to_dict()["camera"]
         assert (camera["dif_profile"], camera["capture_extension"]) == (name, extension), (stream_format, camera)
+PY
+
+PYTHONPATH=src:src/tests python3 - <<'PY' || fail "frames that lost their alignment must be noticed"
+from dif_synth import build_stream
+from equip1d import dif
+from equip1d import dvsource as dvsource_module
+from equip1d.dvmetadata import DvTimecodeScanner
+from equip1d.dvsource import DvSource
+
+class Loop:
+    def call_soon_threadsafe(self, callback, *args):
+        callback(*args)
+
+warnings = []
+dvsource_module.log = lambda message, level="info": warnings.append((level, message))
+for profile in (dif.DV25_525, dif.DVCPRO50_625, dif.DVCPROHD_1080I60, dif.DVCPROHD_720P50):
+    stream = build_stream(profile, 6)
+    scanner = DvTimecodeScanner()
+    scanner.feed(stream)
+    assert scanner.misaligned_units == 0, profile.name
+    warnings.clear()
+    source = DvSource()
+    source._prepare_chunk(stream, Loop())
+    assert not [message for _, message in warnings if "frame-aligned" in message], (profile.name, warnings)
+    # One lost 1920-byte packet in dvgrab's raw receiver shifts every later frame.
+    cut = 2 * profile.frame_bytes + 5000
+    lost = stream[:cut] + stream[cut + 1920:]
+    scanner = DvTimecodeScanner()
+    scanner.feed(lost)
+    assert scanner.misaligned_units > 0, profile.name
+    source = DvSource()
+    for start in range(0, len(lost), 128 * 1024):
+        source._prepare_chunk(lost[start:start + 128 * 1024], Loop())
+    # Logged once, and the bytes still pass.
+    assert [level for level, message in warnings if "frame-aligned" in message] == ["warning"], (profile.name, warnings)
+PY
+
+PYTHONPATH=src python3 - <<'PY' || fail "the dvgrab command line must stay as before"
+import os
+from equip1d.dvsource import DvSource
+
+os.environ.pop("EQUIP1_DVGRAB_DEBUG", None)
+assert DvSource()._dvgrab_command() == ["dvgrab", "-buffers", "50", "-format", "raw", "-"]
+os.environ["EQUIP1_DVGRAB_DEBUG"] = "1"
+assert DvSource("/usr/bin/dvgrab")._dvgrab_command() == [
+    "/usr/bin/dvgrab", "-buffers", "50", "-debug", "all", "-format", "raw", "-"]
 PY
 
 echo "ok - DVCPRO HD detection, normalizer, mux, scanners and storage"

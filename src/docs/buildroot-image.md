@@ -39,7 +39,7 @@ The script writes `dist/equip1-update.tar.gz`. Attach that asset to the GitHub r
 | `src/buildroot/configs/genimage.cfg` | ROCK 2F disk image partition layout |
 | `src/buildroot/configs/genimage-pi5.cfg` | Raspberry Pi 5 disk image partition layout |
 | `src/buildroot/dts/` | DTS overlays compiled into `/boot/overlay-user/*.dtbo` |
-| `src/buildroot/external/` | Buildroot external tree for `dvgrab` and FireWire libraries |
+| `src/buildroot/external/` | Buildroot external tree for `dvgrab` (our fork computerequipmentgroup/dvgrab, pinned by commit) and FireWire libraries |
 | `src/buildroot/overlay/` | Root filesystem overlay copied into the target image |
 | `src/buildroot/scripts/post-build.sh` | Target rootfs post-build adjustments |
 | `src/buildroot/scripts/build.sh` | Host/VM orchestration script |

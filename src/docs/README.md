@@ -7,7 +7,7 @@ This directory is the source-code documentation hub for Equip-1 / Firehat.
 - [System architecture](architecture.md) — how the daemon, shared DV/HDV source, UIs, storage, and image overlay fit together.
 - [Daemon and HTTP API](daemon-api.md) — `src/equip1d/`, state model, commands, streaming endpoints, and WebSocket events.
 - [DV/HDV stream, recording, and preview](dv-stream-recording-preview.md) — the single shared FireWire capture path used by recording, browser preview, and HDMI/VLC output.
-- [DVCPRO HD over FireWire](dvcpro-hd.md) — 100 Mb/s DIF capture: format notes, Buildroot patches, what is verified and the hardware test plan.
+- [DVCPRO HD over FireWire](dvcpro-hd.md) — 100 Mb/s DIF capture: our dvgrab fork, format notes, known receiver limits, what is verified and the hardware test plan.
 - [Storage, captures, and USB modes](storage-captures-usb.md) — `/data/captures`, removable storage switching, USB-C mass-storage mode, and capture metadata.
 - [Camera REC trigger](camera-rec-trigger.md) — start/stop recording from the camera's REC button (DV Control): AV/C tape recorder target, protocol notes, and hardware test plan.
 - [MP4 export options](mp4-export.md) — post-recording sidecar export flow, OLED labels, quality presets, and settings/API values.

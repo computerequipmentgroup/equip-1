@@ -79,7 +79,7 @@ Command failures are returned as HTTP `409` with a text `detail`. User errors su
 
 The Wi-Fi setup flow is intentionally skippable: devices default to AP mode for direct dashboard control, but software update checks require the device itself to have upstream internet through client Wi-Fi/LAN. Dashboard URLs use the device IP address without an explicit port: `http://10.42.0.1` in AP mode, or the LAN IP shown by state/OLED in client mode. If client Wi-Fi fails to get an IP address, network startup falls back to AP mode.
 
-`state.camera.format` is `"unknown"`, `"dv"`, or `"hdv"`. It starts as `"unknown"` after a camera appears and changes once the shared `dvgrab` stream emits enough bytes to classify the source. DV recordings default to `.mov`, with `.dv` and `.avi` selectable through settings. `.mov`/`.avi` are FFmpeg stream-copy containers, not transcoded MP4 exports. Native HDV/MPEG-TS still records as `.m2t`.
+`state.camera.format` is `"unknown"`, `"dv"` (DV25 and DVCPRO50), `"dvcprohd"`, or `"hdv"`. It starts as `"unknown"` after a camera appears and changes once the shared `dvgrab` stream emits enough bytes to classify the source. For DIF streams `state.camera.dif_profile` names the profile (for example `"dvcprohd-1080i60"`). DV recordings default to `.mov`, with `.dv` and `.avi` selectable through settings. `.mov`/`.avi` are FFmpeg stream-copy containers, not transcoded MP4 exports. Native HDV/MPEG-TS still records as `.m2t`.
 
 `state.power` is optional PiSugar battery status. When `pisugar-server` is reachable at `/tmp/pisugar-server.sock`, `state.power.available` is `true` and `battery_percent` is populated for the OLED header indicator. Non-PiSugar builds or missing batteries report `available=false`.
 
