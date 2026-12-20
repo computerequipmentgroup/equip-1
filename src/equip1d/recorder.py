@@ -43,13 +43,19 @@ class RecordingTracker:
             extension = f".{extension}"
         return self.capture_dir / f"{stem}{extension}"
 
+    @staticmethod
+    def _stem_taken(path: Path) -> bool:
+        # A leftover thumbnail or star mark (e.g. the clip was deleted on a
+        # computer) must not be inherited by a new recording of the same name.
+        return path.exists() or path.with_suffix(".jpg").exists() or path.with_suffix(".star").exists()
+
     def unique_capture_path(self, stem: str, extension: str | None = None) -> Path:
         path = self.capture_path(stem, extension=extension)
-        if not path.exists() and not path.with_suffix(".jpg").exists():
+        if not self._stem_taken(path):
             return path
         for index in range(1, 1000):
             candidate = self.capture_path(f"{stem}-{index:03d}", extension=extension)
-            if not candidate.exists() and not candidate.with_suffix(".jpg").exists():
+            if not self._stem_taken(candidate):
                 return candidate
         raise RuntimeError("Could not find an available capture filename")
 

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import glob
 import os
 import shutil
 import subprocess
@@ -21,6 +22,11 @@ CAPTURE_EXTENSIONS = {".dv", ".dif", ".m2t", ".mts", ".ts", ".avi", ".mov", ".mp
 THUMBNAIL_EXTENSION = ".jpg"
 SIDECAR_EXTENSIONS = {".mp4"}
 PRIMARY_CAPTURE_EXTENSIONS = CAPTURE_EXTENSIONS - SIDECAR_EXTENSIONS
+# A starred take is marked by an empty-ish `<stem>.star` file next to it, the
+# same way its thumbnail is `<stem>.jpg`: the .mov and its .mp4 export share
+# the mark, and it travels with the clip to a computer. See docs/clip-stars.md.
+STAR_EXTENSION = ".star"
+STAR_FILE_CONTENT = b"Starred on Equip-1. Delete this file to unstar the clip.\n"
 NNEDI_WEIGHTS_DEFAULT = "/opt/equip1/share/nnedi3_weights.bin"
 MP4_SCALE_FILTER = "scale=trunc(iw/2)*2:trunc(ih/2)*2"
 MP4_YADIF_FILTER = "yadif=mode=send_frame:parity=auto:deint=all"
@@ -177,17 +183,23 @@ class StorageManager:
     def list_captures(self) -> list[dict]:
         captures: list[dict] = []
         entries: list[tuple[Path, os.stat_result]] = []
+        starred_stems: set[str] = set()
         try:
             for path in self.capture_dir.iterdir():
+                # Check the name before stat(): star marks and thumbnails are
+                # recognised from the directory listing alone, so starring
+                # costs no extra syscalls per clip.
+                suffix = path.suffix.lower()
+                if suffix == STAR_EXTENSION:
+                    starred_stems.add(path.stem)
+                    continue
+                if suffix not in CAPTURE_EXTENSIONS or self._is_temporary_capture_path(path):
+                    continue
                 try:
                     file_stat = path.stat()
                 except OSError:
                     continue
-                if (
-                    not S_ISREG(file_stat.st_mode)
-                    or path.suffix.lower() not in CAPTURE_EXTENSIONS
-                    or self._is_temporary_capture_path(path)
-                ):
+                if not S_ISREG(file_stat.st_mode):
                     continue
                 entries.append((path, file_stat))
         except OSError:
@@ -204,6 +216,7 @@ class StorageManager:
                 "duration_seconds": self._estimate_capture_duration_seconds(path),
                 "is_conversion": is_conversion,
                 "conversion_of": path.stem if is_conversion else None,
+                "starred": path.stem in starred_stems,
                 "download_url": f"/api/captures/{path.name}/download",
                 "watch_url": f"/api/captures/{path.name}/watch",
             }
@@ -258,7 +271,69 @@ class StorageManager:
         for target in targets:
             target.unlink(missing_ok=True)
             self._thumbnail_path_for_capture(target).unlink(missing_ok=True)
+        # The star belongs to the take, not one file: deleting only the MP4
+        # export keeps the original starred; deleting the last file of the
+        # take removes the mark so a later clip with the same name starts
+        # unstarred.
+        if not self._stem_has_capture(capture.stem):
+            self._star_path(capture.stem).unlink(missing_ok=True)
+            self._star_tmp_path(capture.stem).unlink(missing_ok=True)
         return True
+
+    def _stem_has_capture(self, stem: str) -> bool:
+        for path in self.capture_dir.glob(f"{glob.escape(stem)}.*"):
+            if path.suffix.lower() in CAPTURE_EXTENSIONS and path.stem == stem and path.is_file():
+                return True
+        return False
+
+    def _star_path(self, stem: str) -> Path:
+        return self.capture_dir / f"{stem}{STAR_EXTENSION}"
+
+    def _star_tmp_path(self, stem: str) -> Path:
+        # Suffix ".tmp", not ".star": a leftover from a power cut never counts
+        # as a star.
+        return self.capture_dir / f"{stem}{STAR_EXTENSION}.tmp"
+
+    def is_starred(self, name: str) -> bool:
+        if not name or name != Path(name).name:
+            return False
+        return os.path.exists(self._star_path(Path(name).stem))
+
+    def set_starred(self, name: str, starred: bool) -> bool | None:
+        """Star or unstar a capture (and every file of its take). Returns the
+        new state, or None when ``name`` is not a capture."""
+        capture = self.capture_path(name)
+        if capture is None:
+            return None
+        star = self._star_path(capture.stem)
+        tmp = self._star_tmp_path(capture.stem)
+        tmp.unlink(missing_ok=True)
+        if starred:
+            if not star.exists():
+                # temp + fsync + rename + directory fsync: after a power cut
+                # the mark is either fully there or not there at all.
+                with open(tmp, "wb") as handle:
+                    handle.write(STAR_FILE_CONTENT)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                os.replace(tmp, star)
+                self._fsync_capture_dir()
+        elif star.exists():
+            star.unlink(missing_ok=True)
+            self._fsync_capture_dir()
+        return starred
+
+    def _fsync_capture_dir(self) -> None:
+        try:
+            fd = os.open(self.capture_dir, os.O_RDONLY)
+        except OSError:
+            return
+        try:
+            os.fsync(fd)
+        except OSError:
+            pass
+        finally:
+            os.close(fd)
 
     def generate_thumbnails_for_prefix(self, prefix: str | None, ffmpeg_bin: str = "ffmpeg") -> list[Path]:
         if not prefix:
