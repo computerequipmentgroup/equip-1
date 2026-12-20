@@ -1,7 +1,7 @@
 """DIF stream helpers for DV25, DVCPRO50 and DVCPRO HD.
 
 Everything here is pure byte parsing (no I/O, no FireWire access) so the
-classifier, normalizer and CIP parsing can be tested with synthetic frames.
+classifier, normalizer and frame walkers can be tested with synthetic frames.
 
 Layout notes (SMPTE 314M / 370M, IEC 61834, IEC 61883-2, SMPTE 396M):
 
@@ -24,8 +24,6 @@ from dataclasses import dataclass
 
 DIF_BLOCK_BYTES = 80
 DIF_SEQUENCE_BYTES = 150 * DIF_BLOCK_BYTES
-CIP_HEADER_BYTES = 8
-CIP_DATA_BLOCK_BYTES = 480
 
 # Section types in the top three bits of ID0.
 SCT_HEADER = 0
@@ -47,20 +45,6 @@ STYPE_HD_1080 = 0x14
 STYPE_HD_1035 = 0x15
 STYPE_HD_720 = 0x18
 HD_STYPES = frozenset({STYPE_HD_1080, STYPE_HD_1035, STYPE_HD_720})
-
-# CIP FDF STYPE values (IEC 61883-2, SMPTE 396M Annex D).
-CIP_STYPE_NAMES = {
-    0x00: "SD (DV25)",
-    0x01: "SDL",
-    0x02: "HD-DVCR",
-    0x1C: "DVCPRO HD (100 Mb/s)",
-    0x1D: "DVCPRO50 (50 Mb/s)",
-    0x1E: "DVCPRO25",
-}
-
-# AV/C OUTPUT SIGNAL MODE values that dvgrab treats as HDV (MPEG-2 TS).
-AVC_HDV_SIGNAL_MODES = frozenset({0x10, 0x90, 0x1A, 0x9A})
-
 
 @dataclass(frozen=True)
 class DifProfile:
@@ -372,95 +356,3 @@ def normalize_dif_ids(chunk: bytes, first_block: int) -> tuple[bytes, int]:
     data = bytearray(chunk)
     data[first_block::DIF_BLOCK_BYTES] = ids.translate(ID0_NORMALIZE_TABLE)
     return bytes(data), changed
-
-
-# ---- IEC 61883 CIP -------------------------------------------------------
-
-@dataclass(frozen=True)
-class CipHeader:
-    sid: int
-    dbs: int
-    fn: int
-    qpc: int
-    sph: int
-    dbc: int
-    fmt: int
-    fdf: int
-    syt: int
-    data_blocks: int
-
-    @property
-    def fifty_hz(self) -> bool:
-        return bool(self.fdf & 0x80)
-
-    @property
-    def stype(self) -> int:
-        return (self.fdf >> 2) & 0x1F
-
-    @property
-    def tr(self) -> int:
-        return self.fdf & 0x03
-
-    @property
-    def empty(self) -> bool:
-        return self.data_blocks == 0
-
-    @property
-    def dif_channels(self) -> int:
-        """DIF channels implied by the packet size: 1, 2 or 4 blocks per cycle."""
-        return max(1, self.data_blocks)
-
-
-def parse_cip(packet) -> CipHeader | None:
-    """Parse the two-quadlet CIP header of an isochronous DV packet payload."""
-
-    if len(packet) < CIP_HEADER_BYTES:
-        return None
-    dbs = packet[1]
-    block_bytes = dbs * 4
-    payload = len(packet) - CIP_HEADER_BYTES
-    data_blocks = payload // block_bytes if block_bytes else 0
-    return CipHeader(
-        sid=packet[0] & 0x3F,
-        dbs=dbs,
-        fn=packet[2] >> 6,
-        qpc=(packet[2] >> 3) & 0x07,
-        sph=(packet[2] >> 2) & 0x01,
-        dbc=packet[3],
-        fmt=packet[4] & 0x3F,
-        fdf=packet[5],
-        syt=(packet[6] << 8) | packet[7],
-        data_blocks=data_blocks,
-    )
-
-
-def build_cip(dbc: int, fdf: int, fn: int = 0, sid: int = 0, syt: int = 0xFFFF) -> bytes:
-    """Build a DV CIP header (DBS 120 quadlets, FMT 0) for tests/tools."""
-
-    return bytes(
-        [sid & 0x3F, 0x78, (fn & 0x03) << 6, dbc & 0xFF, 0x80, fdf & 0xFF, (syt >> 8) & 0xFF, syt & 0xFF]
-    )
-
-
-# ---- dvgrab diagnostics --------------------------------------------------
-
-_SIGNAL_MODE_LINE = re.compile(r"AV/C output signal mode 0x([0-9a-fA-F]{2})")
-
-
-def parse_dvgrab_signal_mode(line: str) -> int | None:
-    """Parse the mode line the patched dvgrab prints at startup."""
-
-    match = _SIGNAL_MODE_LINE.search(line)
-    if match is None:
-        return None
-    return int(match.group(1), 16)
-
-
-def describe_signal_mode(mode: int) -> str:
-    if mode in AVC_HDV_SIGNAL_MODES:
-        return "HDV (MPEG-2 TS)"
-    if mode == 0xFF:
-        return "no answer"
-    rate = "50 Hz" if mode & 0x80 else "60 Hz"
-    name = CIP_STYPE_NAMES.get((mode >> 2) & 0x1F, f"unknown STYPE 0x{(mode >> 2) & 0x1F:02x}")
-    return f"{name} {rate}"

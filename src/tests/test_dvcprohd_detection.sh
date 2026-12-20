@@ -357,34 +357,6 @@ with tempfile.TemporaryDirectory() as tmp:
     assert StorageManager.capture_ffmpeg_unsupported(hd) is None
 PY
 
-PYTHONPATH=src:src/tests python3 - <<'PY' || fail "CIP header parsing and dvgrab mode lines"
-from equip1d import dif
-
-# FN is 0 at every DV rate (unsplit 480-byte source packets); the block
-# count comes from the payload length alone, whatever FN says.
-for blocks, fdf, channels in ((1, 0x00, 1), (2, 0x74, 2), (4, 0x70, 4), (4, 0xF0, 4)):
-    for fn in (0, 1, 2):
-        packet = dif.build_cip(dbc=12, fdf=fdf, fn=fn, sid=3) + b"\x00" * (480 * blocks)
-        header = dif.parse_cip(packet)
-        assert len(packet) == 8 + 480 * blocks
-        assert (header.sid, header.dbs, header.fn, header.dbc, header.fdf) == (3, 0x78, fn, 12, fdf), header
-        assert header.data_blocks == blocks and header.dif_channels == channels
-    assert header.fifty_hz == bool(fdf & 0x80)
-assert dif.parse_cip(dif.build_cip(0, 0x70)).empty
-assert dif.parse_cip(b"\x00" * 4) is None
-assert dif.parse_cip(dif.build_cip(0, 0x70)).stype == 0x1C
-assert dif.CIP_STYPE_NAMES[dif.parse_cip(dif.build_cip(0, 0xF4)).stype].startswith("DVCPRO50")
-from dif_synth import packetize
-assert {dif.parse_cip(packet).fn for packet in packetize(b"\x00" * 480 * 40, 4, 0x70)} == {2}
-
-assert dif.parse_dvgrab_signal_mode("AV/C output signal mode 0x70 (response 0x0c207870)") == 0x70
-assert dif.parse_dvgrab_signal_mode("Capture Started") is None
-assert dif.describe_signal_mode(0x70) == "DVCPRO HD (100 Mb/s) 60 Hz"
-assert dif.describe_signal_mode(0xF0) == "DVCPRO HD (100 Mb/s) 50 Hz"
-assert dif.describe_signal_mode(0x90) == "HDV (MPEG-2 TS)"
-assert dif.describe_signal_mode(0x00) == "SD (DV25) 60 Hz"
-PY
-
 PYTHONPATH=src:src/tests python3 - <<'PY' || fail "short DIF heads and parser errors must never stop the reader thread"
 from dif_synth import build_frame, build_stream
 from equip1d import dif

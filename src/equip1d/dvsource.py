@@ -164,8 +164,6 @@ class DvSource:
         self._latest_timecode = None
         self._stream_format: StreamFormat = STREAM_FORMAT_UNKNOWN
         self._dif_profile: dif.DifProfile | None = None
-        # AV/C OUTPUT SIGNAL MODE as printed by the patched dvgrab (diagnostics).
-        self._avc_signal_mode: int | None = None
         self._format_probe = bytearray()
         # Sniff a small accumulated window before falling back to DV. This keeps
         # short first reads from permanently misclassifying native HDV/MPEG-TS as
@@ -201,10 +199,6 @@ class DvSource:
     def dif_profile(self) -> dif.DifProfile | None:
         """DV25 / DVCPRO50 / DVCPRO HD profile of a DIF stream, else None."""
         return self._dif_profile
-
-    @property
-    def avc_signal_mode(self) -> int | None:
-        return self._avc_signal_mode
 
     @property
     def capture_extension(self) -> str:
@@ -245,7 +239,6 @@ class DvSource:
         self._latest_timecode = None
         self._stream_format = STREAM_FORMAT_UNKNOWN
         self._dif_profile = None
-        self._avc_signal_mode = None
         self._format_probe.clear()
         self._format_event = asyncio.Event()
         self._log("starting shared dvgrab DV/HDV source", always=True)
@@ -821,8 +814,4 @@ class DvSource:
             if not line:
                 return
             text = line.decode(errors="replace").rstrip()
-            mode = dif.parse_dvgrab_signal_mode(text)
-            if mode is not None:
-                self._avc_signal_mode = mode
-                text = f"{text} [{dif.describe_signal_mode(mode)}]"
             self._log(f"dvgrab: {text}", always=True)
