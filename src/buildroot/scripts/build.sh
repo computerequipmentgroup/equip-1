@@ -217,10 +217,11 @@ stage_pisugar_manager
 if [ -n "${EQUIP1_BUILD_HOST:-}" ]; then
     # Build on a Linux host over plain ssh, inside the Buildroot container
     # (e.g. EQUIP1_BUILD_HOST=gumo@gumo-castle.nutria-scoville.ts.net). The
-    # host keeps the same layout as the VM home under ~/equip1-builder.
+    # host keeps the same layout as the VM home under ~/equip1-builder. The
+    # build runs at idle CPU/IO priority, since the host may be shared.
     SSH_OPTS=""
     DEST="$EQUIP1_BUILD_HOST:equip1-builder"
-    SSH="ssh $EQUIP1_BUILD_HOST docker run --rm -i -v \$HOME/equip1-builder:/home/node ${EQUIP1_BUILD_IMAGE:-equip1-buildroot:bookworm} env"
+    SSH="ssh $EQUIP1_BUILD_HOST docker run --rm -i -v \$HOME/equip1-builder:/home/node ${EQUIP1_BUILD_IMAGE:-equip1-buildroot:bookworm} nice -n 19 ionice -c3 env"
     echo "==> Building on $EQUIP1_BUILD_HOST"
 else
 # Start VM if not running
