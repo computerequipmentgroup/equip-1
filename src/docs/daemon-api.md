@@ -16,7 +16,9 @@ On the appliance image, `S60equip1d` runs the same module from `/opt/equip1`.
 - `src/equip1d/power.py` — optional PiSugar power-manager socket reader for battery status.
 - `src/equip1d/models.py` — dataclass state model returned by `/api/state`.
 - `src/equip1d/camera.py` and `deck.py` — FireWire camera detection and on-demand AV/C deck commands.
-- `src/equip1d/camera_trigger.py`, `avc.py` and `fwcdev.py` — optional camera REC trigger: Equip-1 as an AV/C tape recorder target (see [Camera REC trigger](camera-rec-trigger.md)).
+- `src/equip1d/camera_trigger.py` and `avc.py` — optional camera REC trigger: Equip-1 as an AV/C tape recorder target (see [Camera REC trigger](camera-rec-trigger.md)).
+- `src/equip1d/tape_follow.py` — follow the camera's tape REC: AV/C TRANSPORT STATE watcher thread on a persistent `/dev/fw*` fd and the start/stop state machine (see [Follow the camera's tape](follow-camera-tape.md)).
+- `src/equip1d/fwcdev.py` — the one firewire-cdev ABI layer (ioctls, events, config ROM unit directory) shared by the REC trigger and tape follow.
 - `src/equip1d/settings.py` — shared INI settings loader/saver.
 
 ## Daemon modes
@@ -58,6 +60,7 @@ On the appliance image, `S60equip1d` runs the same module from `/opt/equip1`.
 | `POST` | `/api/settings/auto-storage-switch` | Enable/disable idle USB/SD automatic switching |
 | `POST` | `/api/settings/hdmi-preview` | Persist HDMI preview enabled/disabled for the preview watcher |
 | `POST` | `/api/settings/oled-rotation` | Persist built-in OLED 180-degree rotation (`rotate_180` or `enabled`) |
+| `POST` | `/api/settings/follow-camera-tape` | Persist and apply [follow the camera's tape](follow-camera-tape.md) (`enabled`) |
 | `POST` | `/api/settings/lights` | Set LED enabled/disabled state |
 | `POST` | `/api/settings/camera-rec-trigger` | Enable/disable the camera REC trigger (`enabled`); 409 while recording |
 | `GET` | `/api/camera-rec-trigger/frames` | Last AV/C frames exchanged with the camera, for bring-up |
@@ -80,6 +83,8 @@ Command failures are returned as HTTP `409` with a text `detail`. User errors su
 The Wi-Fi setup flow is intentionally skippable: devices default to AP mode for direct dashboard control, but software update checks require the device itself to have upstream internet through client Wi-Fi/LAN. Dashboard URLs use the device IP address without an explicit port: `http://10.42.0.1` in AP mode, or the LAN IP shown by state/OLED in client mode. If client Wi-Fi fails to get an IP address, network startup falls back to AP mode.
 
 `state.camera.format` is `"unknown"`, `"dv"` (DV25 and DVCPRO50), `"dvcprohd"`, or `"hdv"`. It starts as `"unknown"` after a camera appears and changes once the shared `dvgrab` stream emits enough bytes to classify the source. For DIF streams `state.camera.dif_profile` names the profile (for example `"dvcprohd-1080i60"`). DV recordings default to `.mov`, with `.dv` and `.avi` selectable through settings. `.mov`/`.avi` are FFmpeg stream-copy containers, not transcoded MP4 exports. Native HDV/MPEG-TS still records as `.m2t`.
+
+`state.tape_follow` reports [follow the camera's tape](follow-camera-tape.md): `enabled` (the setting), `status` (`off`, `no_camera`, `notify`, `poll`, `unsupported`, `error`), `tape_state` (`record`, `record_pause`, `play`, `wind`, `stop`, `load_medium`, `no_camera`, `unknown`), `following` (the current recording was started by the tape and stops with it), `device`, `transactions` (AV/C queries sent since enabling) and `detail` (fallback reason or last error).
 
 `state.power` is optional PiSugar battery status. When `pisugar-server` is reachable at `/tmp/pisugar-server.sock`, `state.power.available` is `true` and `battery_percent` is populated for the OLED header indicator. Non-PiSugar builds or missing batteries report `available=false`.
 

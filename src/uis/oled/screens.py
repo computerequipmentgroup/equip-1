@@ -186,9 +186,17 @@ class RecordingScreen(Screen):
             _center(draw, width, CONTENT_Y + 30, "transfer mode", font_medium)
         else:
             _center(draw, width, CONTENT_Y, "00:00:00", font_big)
-            if (state.get("camera_trigger") or {}).get("active"):
+            trigger_on = bool((state.get("camera_trigger") or {}).get("active"))
+            tape_on = bool((state.get("tape_follow") or {}).get("enabled"))
+            if trigger_on and tape_on:
+                # Both: the camera's REC button (DV Control) and its tape REC.
+                _center(draw, width, CONTENT_Y + 30, "cam REC+tape", font_medium)
+            elif trigger_on:
                 # The camera's REC button (DV Control) can start recording.
                 _center(draw, width, CONTENT_Y + 30, "cam REC on", font_medium)
+            elif tape_on:
+                # The camera's tape REC starts and stops recording.
+                _center(draw, width, CONTENT_Y + 30, "follows tape", font_medium)
 
 
 class StorageScreen(Screen):

@@ -197,7 +197,8 @@ const mockState = (): Equip1State => ({
     hdmi_preview_enabled: true,
     oled_rotate_180: false,
     recording_format: defaultRecordingFormat,
-    camera_rec_trigger: false
+    camera_rec_trigger: false,
+    follow_camera_tape: false
   },
   camera_trigger: {
     enabled: false,
@@ -209,6 +210,15 @@ const mockState = (): Equip1State => ({
     last_command_at: null,
     reported_state: null,
     error: null
+  },
+  tape_follow: {
+    enabled: false,
+    status: 'off',
+    tape_state: null,
+    following: false,
+    device: null,
+    transactions: 0,
+    detail: null
   },
   error: null
 })
@@ -509,6 +519,24 @@ export const useEquip1State = () => {
     return state.value
   }
 
+  const setFollowCameraTape = async (enabled: boolean) => {
+    const clean = Boolean(enabled)
+    if (mock.value) {
+      if (!state.value) state.value = mockState()
+      state.value = {
+        ...state.value,
+        settings: { ...(state.value.settings || {}), follow_camera_tape: clean },
+        tape_follow: { ...(state.value.tape_follow || {}), enabled: clean, status: clean ? 'notify' : 'off', tape_state: clean ? 'stop' : null }
+      }
+      return state.value
+    }
+    state.value = await timedFetch<Equip1State>('settings.follow_camera_tape', `${apiBase}/settings/follow-camera-tape`, {
+      method: 'POST',
+      body: { enabled: clean }
+    })
+    return state.value
+  }
+
   const setCaptureNaming = async (prefix: string, template: string) => {
     const clean = {
       prefix: String(prefix ?? defaultCaptureNaming.prefix).slice(0, 48),
@@ -577,7 +605,7 @@ export const useEquip1State = () => {
     }
   }
 
-  return { state, connected, error, refresh, command, setLightColors, setLightsEnabled, setLightsBrightness, setRecordingFormat, setConversionSettings, setOledRotate180, setCameraRecTrigger, setCaptureNaming, connectEvents, syncTime, mock }
+  return { state, connected, error, refresh, command, setLightColors, setLightsEnabled, setLightsBrightness, setRecordingFormat, setConversionSettings, setOledRotate180, setCameraRecTrigger, setFollowCameraTape, setCaptureNaming, connectEvents, syncTime, mock }
 }
 
 export const useEquip1System = () => {

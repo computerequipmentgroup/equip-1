@@ -20,7 +20,7 @@ It works the same way for DV and HDV streams, because the trigger only starts an
 
 On the camera, turn on DV Control (XH-A1s) or the equivalent REC-control setting. The XH-A1s manual page is linked under Sources.
 
-While the trigger is active, the OLED idle screen shows `cam REC on` under the timer.
+While the trigger is active, the OLED idle screen shows `cam REC on` under the timer (`cam REC+tape` when [follow the camera's tape](follow-camera-tape.md) is on too; that page also covers running both at once).
 
 `/api/state` has a `camera_trigger` object with these fields:
 

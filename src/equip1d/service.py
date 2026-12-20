@@ -31,12 +31,14 @@ from .models import (
     RecordingState,
     SettingsState,
     StorageState,
+    TapeFollowState,
 )
 from .network import get_network_state
 from .preview import MjpegPreview
 from .power import PiSugarPowerMonitor
 from .recorder import RecordingTracker
 from .storage import NNEDI_WEIGHTS_DEFAULT, StorageManager, dif_bytes_per_minute
+from .tape_follow import START, STOP, TapeFollower, TapeWatcher
 from .settings import (
     CAPTURE_FILENAME_PREFIX_DEFAULT,
     CAPTURE_FILENAME_TEMPLATE_DEFAULT,
@@ -246,6 +248,16 @@ class Equip1Daemon:
         # /dev/fw* fds; it only reaches the recorder through start/stop below.
         self.camera_rec_trigger = self.settings.load_camera_rec_trigger()
         self.camera_trigger = CameraRecTrigger(self._on_camera_trigger_command)
+        # Follow the camera's tape REC: a watcher thread with its own /dev/fw*
+        # fd reads the camera's transport state; decisions are made here on
+        # the event loop and only reach the recorder via start/stop_recording.
+        self.follow_camera_tape = self.settings.load_follow_camera_tape()
+        poll_seconds, debounce, use_notify = self.settings.load_follow_camera_tape_tuning()
+        self.tape_follower = TapeFollower(debounce=debounce)
+        self.tape_watcher = TapeWatcher(self._on_tape_sample, poll_interval=poll_seconds, use_notify=use_notify)
+        self._tape_samples: asyncio.Queue | None = None
+        self._tape_task: asyncio.Task | None = None
+        self._tape_follow_error: str | None = None
         self._conversion_active = False
         self._conversion_progress_percent = 0
         self._conversion_source: str | None = None
@@ -295,6 +307,8 @@ class Equip1Daemon:
                 await asyncio.to_thread(self.camera_trigger.start)
         if self._monitor_task is None:
             self._monitor_task = asyncio.create_task(self._monitor_loop())
+        if self.follow_camera_tape:
+            self._start_tape_follow()
 
     async def stop_monitor(self) -> None:
         if self._monitor_task:
@@ -306,6 +320,7 @@ class Equip1Daemon:
             self._monitor_task = None
 
     async def shutdown(self) -> None:
+        await self._stop_tape_follow()
         await self.stop_monitor()
         if self.recorder.state.active:
             await asyncio.to_thread(self.recorder.stop)
@@ -380,11 +395,13 @@ class Equip1Daemon:
         await self.events.publish({"type": "state", "state": state})
         return state
 
-    async def stop_recording(self) -> dict[str, Any]:
+    async def stop_recording(self, *, only_filename: str | None = None) -> dict[str, Any]:
+        # only_filename: stop only if that recording is still the active one
+        # (tape follow must never stop a recording someone else started).
         thumbnail_prefix: str | None = None
         recorded_at_hint: datetime | None = None
         async with self._lock:
-            if self.recorder.state.active:
+            if self.recorder.state.active and (only_filename is None or self.recorder.state.filename == only_filename):
                 thumbnail_prefix = self.recorder.state.filename
                 if thumbnail_prefix is not None:
                     recorded_at_hint = self._recording_date_hints.pop(thumbnail_prefix, None)
@@ -928,6 +945,107 @@ class Equip1Daemon:
             last_command_at=snap.last_command_at,
             reported_state=snap.reported_state,
             error=snap.error,
+        )
+
+    async def set_follow_camera_tape(self, enabled: Any) -> dict[str, Any]:
+        next_enabled = _coerce_bool(enabled)
+        if next_enabled != self.follow_camera_tape:
+            self.follow_camera_tape = next_enabled
+            if next_enabled:
+                self._start_tape_follow()
+            else:
+                # A recording the tape started keeps running; it just stops
+                # following the tape.
+                await self._stop_tape_follow()
+        await asyncio.to_thread(self._save_follow_camera_tape)
+        return await self.publish_state()
+
+    def _save_follow_camera_tape(self) -> None:
+        try:
+            self.settings.save_follow_camera_tape(self.follow_camera_tape)
+        except OSError as exc:
+            self._debug_log(f"could not save settings to {self.settings.path}: {exc}")
+
+    def _start_tape_follow(self) -> None:
+        if self._loop is None:
+            return  # start_monitor starts it once the loop runs
+        self.tape_follower.reset()
+        self._tape_follow_error = None
+        if self._tape_task is None:
+            self._tape_samples = asyncio.Queue()
+            self._tape_task = asyncio.create_task(self._tape_follow_loop(), name="equip1-tape-follow")
+        self.tape_watcher.start()
+
+    async def _stop_tape_follow(self) -> None:
+        if self.tape_watcher.running:
+            await asyncio.to_thread(self.tape_watcher.stop)
+        if self._tape_task is not None:
+            self._tape_task.cancel()
+            try:
+                await self._tape_task
+            except asyncio.CancelledError:
+                pass
+            self._tape_task = None
+            self._tape_samples = None
+        self.tape_follower.reset()
+
+    def _on_tape_sample(self, tape_state: str) -> None:
+        # Called on the tape-follow thread; hand the sample to the loop.
+        loop, queue = self._loop, self._tape_samples
+        if loop is None or queue is None:
+            return
+        try:
+            loop.call_soon_threadsafe(queue.put_nowait, tape_state)
+        except RuntimeError:
+            pass  # loop closed during shutdown
+
+    async def _tape_follow_loop(self) -> None:
+        # One consumer, so a slow start_recording (stream classification can
+        # take ~2 s) is finished before the next sample is judged.
+        queue = self._tape_samples
+        while True:
+            tape_state = await queue.get()
+            try:
+                await self._follow_tape_sample(tape_state)
+            except Exception as exc:
+                log(f"tape follow: {exc}", level="warning")
+
+    async def _follow_tape_sample(self, tape_state: str) -> None:
+        recorder_state = self.recorder.state
+        decision = self.tape_follower.observe(
+            tape_state,
+            recording_active=recorder_state.active,
+            recording_filename=recorder_state.filename,
+        )
+        if decision == START:
+            self._debug_log(f"tape follow: tape entered record ({tape_state}); starting")
+            try:
+                state = await self.start_recording()
+            except CommandError as exc:
+                self.tape_follower.start_failed()
+                if str(exc) != "Already recording":  # UI or DV Control was first
+                    self._tape_follow_error = f"start failed: {exc}"
+                    log(f"tape follow: start failed: {exc}", level="warning")
+                    await self.publish_state()
+                return
+            self._tape_follow_error = None
+            self.tape_follower.started((state.get("recording") or {}).get("filename"))
+        elif decision == STOP:
+            owned = self.tape_follower.owned_filename
+            self._debug_log(f"tape follow: tape left record ({tape_state}); stopping {owned}")
+            self.tape_follower.stopped()
+            await self.stop_recording(only_filename=owned)
+
+    def _tape_follow_state_unlocked(self) -> TapeFollowState:
+        snap = self.tape_watcher.snapshot()
+        return TapeFollowState(
+            enabled=self.follow_camera_tape,
+            status=snap.status if self.follow_camera_tape else "off",
+            tape_state=snap.tape_state if self.follow_camera_tape else None,
+            following=self.tape_follower.following,
+            device=snap.device,
+            transactions=snap.transactions,
+            detail=self._tape_follow_error or snap.detail,
         )
 
     async def set_light_color(self, payload: Any) -> dict[str, Any]:
@@ -1547,8 +1665,10 @@ class Equip1Daemon:
                 oled_rotate_180=self.oled_rotate_180,
                 recording_format=self.recording_format,
                 camera_rec_trigger=self.camera_rec_trigger,
+                follow_camera_tape=self.follow_camera_tape,
             ),
             camera_trigger=self._camera_trigger_state_unlocked(mode, recording_active),
+            tape_follow=self._tape_follow_state_unlocked(),
             error=self.error,
         )
         perf.log_elapsed("daemon.snapshot_unlocked", started)

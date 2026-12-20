@@ -11,6 +11,7 @@ This directory is the source-code documentation hub for Equip-1 / Firehat.
 - [Storage, captures, and USB modes](storage-captures-usb.md) — `/data/captures`, removable storage switching, USB-C mass-storage mode, and capture metadata.
 - [Camera REC trigger](camera-rec-trigger.md) — start/stop recording from the camera's REC button (DV Control): AV/C tape recorder target, protocol notes, and hardware test plan.
 - [MP4 export options](mp4-export.md) — post-recording sidecar export flow, OLED labels, quality presets, and settings/API values.
+- [Follow the camera's tape](follow-camera-tape.md) — record while the camera's tape records: AV/C TRANSPORT STATE NOTIFY/poll, debounce, ownership, hardware test plan.
 - [User interfaces](uis.md) — OLED/buttons UI, browser dashboard, local designer, and static web build.
 - [Runtime settings](runtime-settings.md) — `/etc/equip1/equip-1.ini` sections and important environment overrides.
 - [Buildroot image](buildroot-image.md) — image build flow, rootfs overlay, init ordering, and package fragments.

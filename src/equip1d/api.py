@@ -187,6 +187,11 @@ async def get_camera_rec_trigger_frames() -> dict:
     return daemon.camera_trigger_frames()
 
 
+@app.post("/api/settings/follow-camera-tape")
+async def set_follow_camera_tape(payload: dict) -> dict:
+    return await daemon.set_follow_camera_tape(payload.get("enabled"))
+
+
 @app.post("/api/settings/lights")
 async def set_lights_settings(payload: dict) -> dict:
     if "enabled" in payload:

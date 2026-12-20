@@ -1,9 +1,10 @@
-"""Linux firewire-cdev (/dev/fw*) ABI for the camera REC trigger.
+"""Linux firewire-cdev (/dev/fw*) ABI, shared by the camera REC trigger
+(camera_trigger.py) and tape follow (tape_follow.py).
 
-Only the handful of ioctls the AV/C target needs: GET_INFO, ALLOCATE (the
-shared FCP register region), ADD_DESCRIPTOR (config ROM unit directory),
-SEND_REQUEST (write our FCP response to the controller) and SEND_RESPONSE
-(release each inbound request). Struct layouts follow
+Only the handful of ioctls those two need: GET_INFO, ALLOCATE (the shared FCP
+register regions), ADD_DESCRIPTOR (config ROM unit directory, trigger only),
+SEND_REQUEST (write an FCP frame to another node) and SEND_RESPONSE (release
+each inbound request). Struct layouts follow
 include/uapi/linux/firewire-cdev.h, identical in mainline v6.1 and the Radxa
 rk-6.1 kernel. Packing and parsing are pure functions so they can be tested on
 any machine; ``FwCdevDevice`` is the thin wrapper that touches a real fd.
@@ -264,7 +265,19 @@ class FwCdevDevice:
         self.generation = event.generation
 
     def allocate_fcp_command(self) -> int:
-        arg = pack_allocate(FCP_COMMAND_OFFSET, FCP_COMMAND_LENGTH, FCP_COMMAND_OFFSET + FCP_COMMAND_LENGTH)
+        """Our share of FCP_COMMAND: AV/C commands sent to us (REC trigger)."""
+
+        return self._allocate_fcp(FCP_COMMAND_OFFSET)
+
+    def allocate_fcp_response(self) -> int:
+        """Our share of FCP_RESPONSE: answers to queries we sent (tape follow)."""
+
+        return self._allocate_fcp(FCP_RESPONSE_OFFSET)
+
+    def _allocate_fcp(self, offset: int) -> int:
+        # juju lets every client share the FCP registers; the region is on our
+        # own card whichever device this fd addresses.
+        arg = pack_allocate(offset, FCP_COMMAND_LENGTH, offset + FCP_COMMAND_LENGTH)
         fcntl.ioctl(self.fd, FW_CDEV_IOC_ALLOCATE, arg, True)
         return ALLOCATE.unpack(bytes(arg))[3]
 
