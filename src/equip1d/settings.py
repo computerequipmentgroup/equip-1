@@ -18,6 +18,10 @@ RECORDING_FORMAT_OPTIONS = ("dv", "mov", "avi")
 MP4_QUALITY_DEFAULT = "high"
 MP4_DEINTERLACE_DEFAULT = False
 MP4_QUALITY_OPTIONS = ("small", "balanced", "high", "max")
+# Pre-record: seconds of stream kept in RAM and written ahead of REC; 0 = off.
+# See src/docs/prerecord.md for the default and the maximum.
+PRERECORD_SECONDS_DEFAULT = 10
+PRERECORD_SECONDS_MAX = 30
 
 
 class Equip1Settings:
@@ -187,6 +191,18 @@ class Equip1Settings:
     def save_mp4_deinterlace(self, enabled: bool) -> None:
         self.save_value("recording", "mp4_deinterlace", _format_bool(enabled))
 
+    def load_prerecord_seconds(self) -> int:
+        value = self.get(
+            "recording",
+            "prerecord_seconds",
+            None,
+            env="EQUIP1_PRERECORD_SECONDS",
+        )
+        return normalize_prerecord_seconds(value)
+
+    def save_prerecord_seconds(self, value: Any) -> None:
+        self.save_value("recording", "prerecord_seconds", str(normalize_prerecord_seconds(value)))
+
     def save_value(self, section: str, option: str, value: str) -> None:
         parser = self._read()
         if not parser.has_section(section):
@@ -234,6 +250,18 @@ def normalize_recording_format(value: str | None) -> str:
     }
     recording_format = aliases.get(recording_format, recording_format)
     return recording_format if recording_format in RECORDING_FORMAT_OPTIONS else RECORDING_FORMAT_DEFAULT
+
+
+def normalize_prerecord_seconds(value: Any) -> int:
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return PRERECORD_SECONDS_DEFAULT
+    if isinstance(value, str) and value.strip().lower() in {"off", "false", "no", "none"}:
+        return 0
+    try:
+        seconds = int(float(value))
+    except (TypeError, ValueError):
+        return PRERECORD_SECONDS_DEFAULT
+    return max(0, min(PRERECORD_SECONDS_MAX, seconds))
 
 
 def normalize_auto_convert_mp4_mode(value: str | None) -> str:

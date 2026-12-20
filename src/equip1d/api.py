@@ -142,6 +142,11 @@ async def set_recording_format(payload: dict) -> dict:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
+@app.post("/api/settings/prerecord")
+async def set_prerecord(payload: dict) -> dict:
+    return await daemon.set_prerecord_seconds(payload.get("seconds", payload.get("prerecord_seconds")))
+
+
 @app.post("/api/settings/conversion")
 async def set_conversion_settings(payload: dict) -> dict:
     state: dict | None = None

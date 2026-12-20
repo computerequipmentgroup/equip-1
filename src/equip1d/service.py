@@ -25,6 +25,7 @@ from .models import (
     DeckState,
     ErrorState,
     LightsState,
+    PrerecordState,
     RecordingState,
     SettingsState,
     StorageState,
@@ -42,6 +43,7 @@ from .settings import (
     LIGHTS_BRIGHTNESS_DEFAULT,
     normalize_auto_convert_mp4_mode,
     normalize_mp4_quality,
+    normalize_prerecord_seconds,
     normalize_recording_format,
 )
 
@@ -232,6 +234,8 @@ class Equip1Daemon:
         self.auto_convert_mp4 = self.auto_convert_mp4_mode != "off"
         self.mp4_quality = self.settings.load_mp4_quality()
         self.mp4_deinterlace = self.settings.load_mp4_deinterlace()
+        self.prerecord_seconds = self.settings.load_prerecord_seconds()
+        self.dv.configure_prerecord(self.prerecord_seconds)
         self.nnedi_weights = self.settings.get(
             "recording", "nnedi_weights", NNEDI_WEIGHTS_DEFAULT, env="EQUIP1_NNEDI_WEIGHTS"
         )
@@ -314,6 +318,9 @@ class Equip1Daemon:
         return state
 
     async def start_recording(self) -> dict[str, Any]:
+        # The REC moment: pre-roll is measured back from here, even if the lock
+        # or format/date waits below take a moment.
+        requested_at = time.monotonic()
         async with self._lock:
             self._poll_recorder_unlocked()
             if self.recorder.state.active:
@@ -327,7 +334,9 @@ class Equip1Daemon:
             probe = self.camera.probe()
             if not probe.connected:
                 raise CommandError("No DV/HDV camera detected")
-            if not self.storage.has_recording_space(minimum_minutes=1):
+            if not self.storage.has_recording_space(
+                minimum_minutes=1, extra_bytes=self.dv.prerecord_buffered_bytes()
+            ):
                 self.error = ErrorState(message="Storage full", detail="Less than one minute of capture space remains")
                 raise CommandError("Storage full")
 
@@ -351,6 +360,7 @@ class Equip1Daemon:
                     filename_stem=filename_stem,
                     extension=extension,
                     ffmpeg_bin=self.ffmpeg_bin,
+                    requested_at=requested_at,
                 )
                 if self.recorder.state.filename:
                     self._recording_date_hints[self.recorder.state.filename] = recorded_at
@@ -613,6 +623,12 @@ class Equip1Daemon:
         except OSError as exc:
             self._debug_log(f"could not save settings to {self.settings.path}: {exc}")
 
+    def _save_prerecord_seconds(self) -> None:
+        try:
+            self.settings.save_prerecord_seconds(self.prerecord_seconds)
+        except OSError as exc:
+            self._debug_log(f"could not save settings to {self.settings.path}: {exc}")
+
     def _save_auto_storage_switch(self) -> None:
         try:
             self.settings.save_value("recording", "auto_storage_switch", "true" if self.auto_storage_switch else "false")
@@ -651,6 +667,17 @@ class Equip1Daemon:
             self.recording_format = next_format
             state = self._snapshot_unlocked().to_dict()
         await asyncio.to_thread(self._save_recording_format)
+        await self.events.publish({"type": "state", "state": state})
+        return state
+
+    async def set_prerecord_seconds(self, value: Any) -> dict[str, Any]:
+        seconds = normalize_prerecord_seconds(value)
+        async with self._lock:
+            self.prerecord_seconds = seconds
+            # Safe while recording: the buffer is empty then and refills after stop.
+            self.dv.configure_prerecord(seconds)
+            state = self._snapshot_unlocked().to_dict()
+        await asyncio.to_thread(self._save_prerecord_seconds)
         await self.events.publish({"type": "state", "state": state})
         return state
 
@@ -1422,7 +1449,9 @@ class Equip1Daemon:
                 hdmi_preview_enabled=self.hdmi_preview_enabled,
                 oled_rotate_180=self.oled_rotate_180,
                 recording_format=self.recording_format,
+                prerecord_seconds=self.prerecord_seconds,
             ),
+            prerecord=PrerecordState(**self.dv.prerecord_status()),
             error=self.error,
         )
         perf.log_elapsed("daemon.snapshot_unlocked", started)
