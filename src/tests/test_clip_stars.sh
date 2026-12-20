@@ -251,6 +251,14 @@ with TemporaryDirectory() as tmp:
             else:
                 raise AssertionError("starring must be refused while storage is mounting")
         d._transient_mode = None
+        d._usb_storage_task = asyncio.get_running_loop().create_future()  # USB disk mode starting
+        try:
+            await d.set_capture_starred("clip2.mov", True)
+        except CommandError as exc:
+            assert "usb" in str(exc).lower()
+        else:
+            raise AssertionError("starring must be refused while USB disk mode is active")
+        d._usb_storage_task = None
         assert not (cap / "clip2.star").exists()
 
     asyncio.run(daemon_checks())
@@ -298,8 +306,11 @@ from uis.oled.screens import RecordingScreen, NetworkScreen, _draw_star
 
 
 class Buzzer:
+    def __init__(self):
+        self.beeps = 0
+
     def beep(self, *a, **k):
-        pass
+        self.beeps += 1
 
 
 class Api:
@@ -354,6 +365,7 @@ def press(app, **events):
 app = make_app("recording")
 press(app, up=True)
 assert app.api.calls == ["toggle-star"], app.api.calls
+assert app.buzzer.beeps == 1, f"one click per press, got {app.buzzer.beeps}"
 assert app.current_screen_idx == 0
 assert app.state["recording"]["starred"] is True
 press(app, down=True)
