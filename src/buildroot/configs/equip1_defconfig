@@ -71,7 +71,9 @@ BR2_PACKAGE_ZLIB=y
 # I2C tools (for OLED display)
 BR2_PACKAGE_I2C_TOOLS=y
 
-# Recordings partition tooling: sgdisk (repair compressed-image GPT), parted/partprobe (create), mkfs.exfat (format)
+# Recordings partition tooling (S15data): sgdisk (GPT backup repair, grow,
+# create), parted/partprobe (MBR grow/create, kernel partition update),
+# exfatprogs (mkfs.exfat, exfatlabel, fsck.exfat).
 BR2_PACKAGE_GPTFDISK=y
 BR2_PACKAGE_GPTFDISK_SGDISK=y
 BR2_PACKAGE_EXFATPROGS=y
@@ -128,3 +130,6 @@ BR2_ROOTFS_POST_BUILD_SCRIPT="post-build.sh"
 BR2_ROOTFS_POST_IMAGE_SCRIPT="support/scripts/genimage.sh"
 BR2_ROOTFS_POST_SCRIPT_ARGS="-c genimage.cfg"
 BR2_PACKAGE_HOST_GENIMAGE=y
+# genimage builds the factory EQUIP1 FAT volume (data.vfat) with mkdosfs/mcopy.
+BR2_PACKAGE_HOST_DOSFSTOOLS=y
+BR2_PACKAGE_HOST_MTOOLS=y

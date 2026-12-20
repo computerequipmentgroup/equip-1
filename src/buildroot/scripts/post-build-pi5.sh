@@ -52,4 +52,7 @@ if [ ! -f "${TARGET_DIR}/etc/pisugar-server/config.json" ]; then
     exit 1
 fi
 
+# README for the factory EQUIP1 volume (data.vfat in genimage-pi5.cfg).
+cp "${TARGET_DIR}/usr/share/equip1/data-volume/EQUIP1-README.TXT" "${BINARIES_DIR:?}/equip1-data-readme.txt"
+
 echo "==> Pi 5 post-build OK: board_type=rpi, PiSugar server staged, Rock Wi-Fi payloads removed."
