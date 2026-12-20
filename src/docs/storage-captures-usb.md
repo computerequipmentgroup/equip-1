@@ -78,10 +78,10 @@ After recording stops, the daemon immediately publishes the freshly closed captu
 
 ## Capacity estimate
 
-`storage.recording_minutes_available` uses a fixed estimate:
+`storage.recording_minutes_available` uses a fixed estimate per DIF channel of the live stream:
 
 ```text
-216 MiB per minute of DV/HDV
+216 MiB per minute of DV25/HDV, x2 for DVCPRO50, x4 for DVCPRO HD
 ```
 
-This is conservative for DV25 and native HDV and is used to block recording when less than one minute remains.
+This is conservative for DV25 and native HDV (and slightly conservative for DVCPRO HD, about 824 MiB per minute) and is used to block recording when less than one minute remains. Capture durations and MP4 export progress use the same rates, read from the raw file's first DIF header or the MOV sample tag.

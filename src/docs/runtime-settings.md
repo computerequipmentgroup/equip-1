@@ -27,8 +27,8 @@ The default file is stored in the Buildroot overlay at `src/buildroot/overlay/et
 | `auto_storage_switch` | `EQUIP1_AUTO_STORAGE_SWITCH` | Enable idle USB/SD automatic switching |
 | `auto_storage_cooldown_seconds` | `EQUIP1_AUTO_STORAGE_COOLDOWN_SECONDS` | Minimum spacing between auto-switch attempts |
 | `camera_rec_trigger` | `EQUIP1_CAMERA_REC_TRIGGER` | Start/stop recording from the camera's REC button (Canon DV Control and similar): Equip-1 answers as an AV/C tape recorder. Default `false` until tested on a real camera; can only change while not recording. See [Camera REC trigger](camera-rec-trigger.md) |
-| `normalize_dif_headers` | `EQUIP1_DV_NORMALIZE_DIF` | Enable DV DIF header normalization |
-| `recording_format` | `EQUIP1_RECORDING_FORMAT` | Full-quality DV recording container: `mov`, `dv`, or `avi`; default `mov` |
+| `normalize_dif_headers` | `EQUIP1_DV_NORMALIZE_DIF` | Enable DV/DVCPRO HD DIF header normalization |
+| `recording_format` | `EQUIP1_RECORDING_FORMAT` | Full-quality DV recording container: `mov`, `dv`, or `avi`; default `mov`. DVCPRO HD records `avi` as `mov` (see [DVCPRO HD](dvcpro-hd.md)) |
 | `auto_convert_mp4` | `EQUIP1_AUTO_CONVERT_MP4` | Legacy boolean for completed-capture sidecar `.mp4` conversion; `true` maps to the default `background` mode when no explicit mode is set; default `true` |
 | `auto_convert_mp4_mode` | `EQUIP1_AUTO_CONVERT_MP4_MODE` | Auto-conversion mode: `off`, Blocking (`foreground`), or `background`; default `background` |
 | `mp4_quality` | `EQUIP1_MP4_QUALITY` | MP4 preset: `small`, `balanced`, `high`, or `max`; default `high` |
@@ -115,7 +115,7 @@ Debug logging also enables more verbose performance/debug output in several path
 
 Use these sparingly:
 
-- `EQUIP1_DV_BUFFERS`, `EQUIP1_DV_PIPE_BYTES`, `EQUIP1_DV_RECORD_QUEUE`, `EQUIP1_DV_PREVIEW_QUEUE` for shared DV/HDV source buffering.
+- `EQUIP1_DV_BUFFERS`, `EQUIP1_DV_PIPE_BYTES`, `EQUIP1_DV_RECORD_QUEUE`, `EQUIP1_DV_PREVIEW_QUEUE` for shared DV/HDV source buffering. DVCPRO HD raises the pipe to at least 4 MiB on its own.
 - `EQUIP1_DVGRAB_BIN`, `EQUIP1_DVCONT_BIN`, `EQUIP1_FFMPEG_BIN` to run alternate binaries.
 - `EQUIP1_WEB_DIR` to serve a different static dashboard directory.
 - `EQUIP1_OLED_MOCK=1` to run OLED code without hardware.

@@ -985,9 +985,19 @@ with tempfile.TemporaryDirectory() as tmp:
     asyncio.run(main())
 PY
 
-# 8. dvsource: 50 Hz is known for DV (DSF bit) and for HDV (MPEG-2 frame rate).
-PYTHONPATH=src python3 - <<'PY' || fail "DV/HDV source must report 50 Hz streams for the signal-mode answer"
-from equip1d.dvsource import DvSource, HDV_RATE_PROBE_BYTES, STREAM_FORMAT_DV, STREAM_FORMAT_HDV, mpeg2_frame_rate_code
+# 8. dvsource: 50 Hz is known for DV and DVCPRO HD (DIF profile) and for HDV
+# (MPEG-2 frame rate).
+PYTHONPATH=src:src/tests python3 - <<'PY' || fail "DV/HDV source must report 50 Hz streams for the signal-mode answer"
+from dif_synth import build_frame
+from equip1d import dif
+from equip1d.dvsource import (
+    DvSource,
+    HDV_RATE_PROBE_BYTES,
+    STREAM_FORMAT_DV,
+    STREAM_FORMAT_DVCPROHD,
+    STREAM_FORMAT_HDV,
+    mpeg2_frame_rate_code,
+)
 
 
 class Loop:
@@ -995,19 +1005,17 @@ class Loop:
         callback(*args)
 
 
-def dif_frame(fifty_hz):
-    # Header DIF block: ID 1F 07 00, then DSF in bit 7 of byte 3.
-    frame = bytearray(144000 if fifty_hz else 120000)
-    frame[0:4] = bytes((0x1F, 0x07, 0x00, 0xBF if fifty_hz else 0x3F))
-    return bytes(frame)
-
-
-for fifty_hz in (True, False):
+for profile, stream_format in (
+    (dif.DV25_625, STREAM_FORMAT_DV),
+    (dif.DV25_525, STREAM_FORMAT_DV),
+    (dif.DVCPROHD_1080I50, STREAM_FORMAT_DVCPROHD),
+    (dif.DVCPROHD_720P60, STREAM_FORMAT_DVCPROHD),
+):
     source = DvSource()
     assert source.stream_is_50hz is None
-    source._prepare_chunk(dif_frame(fifty_hz), Loop())
-    assert source.stream_format == STREAM_FORMAT_DV
-    assert source.stream_is_50hz is fifty_hz, (fifty_hz, source.stream_is_50hz)
+    source._prepare_chunk(build_frame(profile), Loop())
+    assert source.stream_format == stream_format, (profile.name, source.stream_format)
+    assert source.stream_is_50hz is profile.fifty_hz, (profile.name, source.stream_is_50hz)
 
 
 def sequence_header(width, height, frame_rate_code):

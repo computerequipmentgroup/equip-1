@@ -16,7 +16,7 @@ from .camera import FireWireCameraDetector
 from .camera_trigger import CameraRecTrigger
 from .deck import DeckCommand, DeckControlError, DvcontDeckController
 from .dvmetadata import stamp_file_from_dv_recording_date
-from .dvsource import DvSource, STREAM_FORMAT_UNKNOWN
+from .dvsource import DvSource, STREAM_FORMAT_DVCPROHD, STREAM_FORMAT_HDV, STREAM_FORMAT_UNKNOWN
 from .events import EventBus
 from .logging import debug_enabled, log
 from .models import (
@@ -36,7 +36,7 @@ from .network import get_network_state
 from .preview import MjpegPreview
 from .power import PiSugarPowerMonitor
 from .recorder import RecordingTracker
-from .storage import NNEDI_WEIGHTS_DEFAULT, StorageManager
+from .storage import NNEDI_WEIGHTS_DEFAULT, StorageManager, dif_bytes_per_minute
 from .settings import (
     CAPTURE_FILENAME_PREFIX_DEFAULT,
     CAPTURE_FILENAME_TEMPLATE_DEFAULT,
@@ -343,6 +343,7 @@ class Equip1Daemon:
             probe = self.camera.probe()
             if not probe.connected:
                 raise CommandError("No DV/HDV camera detected")
+            self._sync_recording_rate()
             if not self.storage.has_recording_space(minimum_minutes=1):
                 self.error = ErrorState(message="Storage full", detail="Less than one minute of capture space remains")
                 raise CommandError("Storage full")
@@ -435,10 +436,23 @@ class Equip1Daemon:
             recorded_at,
         )
 
+    def _sync_recording_rate(self) -> None:
+        # Free-minutes estimates follow the live DIF profile: DVCPRO HD fills a
+        # card four times faster than DV25.
+        self.storage.recording_bytes_per_minute = dif_bytes_per_minute(self.dv.dif_profile)
+
     def _recording_extension(self) -> str:
-        if self.dv.stream_format == "hdv":
+        if self.dv.stream_format == STREAM_FORMAT_HDV:
             return ".m2t"
-        return f".{normalize_recording_format(self.recording_format)}"
+        extension = f".{normalize_recording_format(self.recording_format)}"
+        profile = self.dv.dif_profile
+        if profile is not None and not profile.ffmpeg_supported:
+            return ".dv"  # ffmpeg cannot mux it (1035i): keep the raw DIF
+        if extension == ".avi" and profile is not None and profile.channels > 1:
+            # ffmpeg tags DVCPRO50/HD in AVI as DV25 'dvsd'; MOV keeps the same
+            # stream copy with the right tag.
+            return ".mov"
+        return extension
 
     async def _wait_for_dv_recording_datetime(self, timeout: float = 1.5) -> datetime | None:
         deadline = time.monotonic() + timeout
@@ -807,6 +821,8 @@ class Equip1Daemon:
             path = self.storage.capture_path(name)
             if path is None or path.suffix.lower() == ".mp4":
                 continue
+            if self.storage.capture_ffmpeg_unsupported(path) is not None:
+                continue  # DVCPRO HD 1035i: ffmpeg cannot decode it
             target = path.with_suffix(".mp4")
             try:
                 if target.exists() and target.stat().st_size > 0:
@@ -1156,6 +1172,10 @@ class Equip1Daemon:
         if source_path.suffix.lower() == ".mp4":
             self._debug_log(f"mp4 conversion skipped for MP4 capture {filename}")
             return
+        unsupported = await asyncio.to_thread(self.storage.capture_ffmpeg_unsupported, source_path)
+        if unsupported is not None:
+            log(f"MP4 conversion skipped for {filename}: {unsupported}")
+            return
         while True:
             async with self._lock:
                 active = self._conversion_active
@@ -1387,6 +1407,7 @@ class Equip1Daemon:
             if now - cached_at <= self._storage_snapshot_ttl:
                 return snapshot
         started = time.perf_counter()
+        self._sync_recording_rate()
         snapshot = self.storage.snapshot()
         perf.log_elapsed("storage.snapshot", started)
         self._storage_snapshot_cache = (now, snapshot)
@@ -1458,6 +1479,13 @@ class Equip1Daemon:
         network_started = time.perf_counter()
         network = get_network_state(self.host_url_port)
         perf.log_elapsed("network.state", network_started)
+        dif_profile = self.dv.dif_profile
+        # The UI shows this instead of re-deriving the container rules.
+        capture_extension = (
+            self._recording_extension().lstrip(".")
+            if probe.connected and self.dv.stream_format != STREAM_FORMAT_UNKNOWN
+            else None
+        )
         state = DaemonState(
             mode=mode,
             camera=CameraState(
@@ -1465,6 +1493,8 @@ class Equip1Daemon:
                 name=probe.name,
                 device=probe.device,
                 format=self.dv.stream_format if probe.connected else "unknown",
+                dif_profile=dif_profile.name if probe.connected and dif_profile is not None else None,
+                capture_extension=capture_extension,
             ),
             recording=RecordingState(
                 active=recording_active,

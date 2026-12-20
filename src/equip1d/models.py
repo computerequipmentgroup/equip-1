@@ -40,6 +40,10 @@ class CameraState:
     name: str | None = None
     device: str | None = None
     format: str = "unknown"
+    # DIF profile name of a DV/DVCPRO stream (dif.DifProfile.name), and the
+    # extension a recording started now would get (without the dot).
+    dif_profile: str | None = None
+    capture_extension: str | None = None
 
 
 @dataclass

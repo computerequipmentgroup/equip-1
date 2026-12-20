@@ -5,6 +5,8 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
+from . import dif
+
 NTSC_DV_FRAME_BYTES = 120_000
 PAL_DV_FRAME_BYTES = 144_000
 DIF_SEQUENCE_BYTES = 150 * 80
@@ -13,7 +15,11 @@ DV_AUDIO_RECORD_TIME_PACK = 0x53
 DV_SUBCODE_TIMECODE_PACK = 0x13
 DV_VIDEO_RECORD_DATE_PACK = 0x62
 DV_VIDEO_RECORD_TIME_PACK = 0x63
-DEFAULT_SCAN_BYTES = PAL_DV_FRAME_BYTES * 20
+DEFAULT_SCAN_BYTES = dif.MAX_UNIT_BYTES * 20
+# A new DIF profile (for example the camera switched 1080i to 720p) is only
+# reported after this many consecutive frames agree, so one damaged frame
+# cannot look like a mode change.
+PROFILE_CHANGE_FRAMES = 3
 
 
 @dataclass(frozen=True)
@@ -30,15 +36,26 @@ class DvTimecode:
 
 
 def dv_frame_size(buffer: bytes | bytearray | memoryview) -> int:
-    """Return the raw DV frame size implied by the DSF bit.
+    """Return the size of the DIF frame unit starting at ``buffer[0]``.
 
-    Raw DV frames are 120000 bytes for 525/60 (NTSC) and 144000 bytes for
-    625/50 (PAL). dvgrab uses byte 3 bit 7 to distinguish them.
+    DV25 frames are 120000 bytes for 525/60 (NTSC) and 144000 bytes for 625/50
+    (PAL), chosen by the DSF bit in byte 3. DVCPRO50 and DVCPRO HD 1080 carry
+    2 or 4 DIF channels per frame (VS pack STYPE); 720p is scanned in the same
+    240000/288000-byte halves ffmpeg uses. Every unit starts with channel 0 or
+    2, whose packs carry the same timecode and date as the other channels.
     """
 
-    if len(buffer) > 3 and buffer[3] & 0x80:
-        return PAL_DV_FRAME_BYTES
-    return NTSC_DV_FRAME_BYTES
+    return dif.unit_bytes_at(buffer, 0)
+
+
+def _sequence_count(frame: bytes | bytearray | memoryview) -> int:
+    return 12 if len(frame) > 3 and frame[3] & 0x80 else 10
+
+
+def _first_channel_bytes(frame: bytes | bytearray | memoryview) -> int:
+    # The pack readers only look at the first DIF channel of a unit, so a
+    # whole channel is enough (all of a DV25 frame).
+    return _sequence_count(frame) * DIF_SEQUENCE_BYTES
 
 
 def read_recording_datetime(frame: bytes | bytearray | memoryview) -> datetime | None:
@@ -51,10 +68,7 @@ def read_recording_datetime(frame: bytes | bytearray | memoryview) -> datetime |
     filesystem mtimes on an appliance that otherwise runs in UTC.
     """
 
-    if len(frame) < 4:
-        return None
-    frame_size = dv_frame_size(frame)
-    if len(frame) < frame_size:
+    if len(frame) < _first_channel_bytes(frame):
         return None
 
     for date_pack, time_pack in _recording_date_pack_pairs(frame):
@@ -72,10 +86,7 @@ def read_timecode(frame: bytes | bytearray | memoryview) -> DvTimecode | None:
     ``00:12:43:08``; it is not a wall-clock timestamp.
     """
 
-    if len(frame) < 4:
-        return None
-    frame_size = dv_frame_size(frame)
-    if len(frame) < frame_size:
+    if len(frame) < _first_channel_bytes(frame):
         return None
 
     pack = _find_ssyb_pack(frame, DV_SUBCODE_TIMECODE_PACK)
@@ -89,7 +100,9 @@ def read_timecode(frame: bytes | bytearray | memoryview) -> DvTimecode | None:
     if None in {frame_number, second, minute, hour}:
         return None
 
-    frame_limit = 25 if frame_size == PAL_DV_FRAME_BYTES else 30
+    # SMPTE 370M counts one timecode frame per 1080 frame or per pair of 720p
+    # frames, so the 25/30 limits hold for DVCPRO HD as well.
+    frame_limit = 25 if _sequence_count(frame) == 12 else 30
     if int(hour) > 23 or int(minute) > 59 or int(second) > 59 or int(frame_number) >= frame_limit:
         return None
 
@@ -152,20 +165,49 @@ class DvRecordingDateScanner:
 
 
 class DvTimecodeScanner:
-    """Incrementally parse raw DV bytes from dvgrab stdout for timecode."""
+    """Incrementally parse raw DV bytes from dvgrab stdout for timecode.
+
+    It also tracks the DIF profile of the frames it walks (``profile``), so the
+    live source can notice a mid-stream mode change without a second pass.
+    """
 
     def __init__(self) -> None:
         self._buffer = bytearray()
         self.latest: DvTimecode | None = None
+        self.profile: dif.DifProfile | None = None
+        self._candidate: dif.DifProfile | None = None
+        self._candidate_frames = 0
 
     def feed(self, chunk: bytes) -> DvTimecode | None:
-        found = _feed_raw_dv_frames(self._buffer, chunk, read_timecode)
+        found = _feed_raw_dv_frames(self._buffer, chunk, read_timecode, self._track_profile)
         if found is not None:
             self.latest = found
         return found
 
+    def _track_profile(self, frame) -> None:
+        if dif.read_vs_stype(frame) is None:
+            return  # no VS pack (damaged frame): no evidence either way
+        profile = dif.profile_at(frame)
+        if profile is not None and profile.channels > 1 and not dif.next_channel_present(frame, 0, profile):
+            # Same rule as classify_dif(): a multi-channel STYPE without the
+            # next channel's header is a damaged byte, not a mode change.
+            return
+        if profile is None or profile == self.profile:
+            self._candidate = None
+            self._candidate_frames = 0
+            return
+        if profile == self._candidate:
+            self._candidate_frames += 1
+        else:
+            self._candidate = profile
+            self._candidate_frames = 1
+        if self._candidate_frames >= PROFILE_CHANGE_FRAMES:
+            self.profile = profile
+            self._candidate = None
+            self._candidate_frames = 0
 
-def _feed_raw_dv_frames(buffer: bytearray, chunk: bytes, reader):
+
+def _feed_raw_dv_frames(buffer: bytearray, chunk: bytes, reader, on_frame=None):
     if not chunk:
         return None
     buffer.extend(chunk)
@@ -176,13 +218,15 @@ def _feed_raw_dv_frames(buffer: bytearray, chunk: bytes, reader):
             break
         frame = memoryview(buffer)[:frame_size]
         found = reader(frame)
+        if on_frame is not None:
+            on_frame(frame)
         del frame
         del buffer[:frame_size]
         if found is not None:
             latest = found
     # Bound memory if the stream is malformed or starts mid-frame.
-    if len(buffer) > PAL_DV_FRAME_BYTES * 2:
-        del buffer[:-PAL_DV_FRAME_BYTES]
+    if len(buffer) > dif.MAX_UNIT_BYTES * 2:
+        del buffer[: -dif.MAX_UNIT_BYTES]
     return latest
 
 
@@ -229,7 +273,7 @@ def _read_datetime_from_packs(date_pack: bytes | None, time_pack: bytes | None) 
 
 
 def _find_ssyb_pack(frame: bytes | bytearray | memoryview, pack_num: int) -> bytes | None:
-    seq_count = 12 if dv_frame_size(frame) == PAL_DV_FRAME_BYTES else 10
+    seq_count = _sequence_count(frame)
     for sequence in range(seq_count):
         sequence_base = sequence * DIF_SEQUENCE_BYTES
         for block in range(2):
@@ -244,7 +288,7 @@ def _find_ssyb_pack(frame: bytes | bytearray | memoryview, pack_num: int) -> byt
 
 
 def _find_aaux_pack(frame: bytes | bytearray | memoryview, pack_num: int) -> bytes | None:
-    seq_count = 12 if dv_frame_size(frame) == PAL_DV_FRAME_BYTES else 10
+    seq_count = _sequence_count(frame)
     for sequence in range(seq_count):
         sequence_base = sequence * DIF_SEQUENCE_BYTES
         for block in range(9):
@@ -257,7 +301,7 @@ def _find_aaux_pack(frame: bytes | bytearray | memoryview, pack_num: int) -> byt
 
 
 def _find_vaux_pack(frame: bytes | bytearray | memoryview, pack_num: int) -> bytes | None:
-    seq_count = 12 if dv_frame_size(frame) == PAL_DV_FRAME_BYTES else 10
+    seq_count = _sequence_count(frame)
     for sequence in range(seq_count):
         sequence_base = sequence * DIF_SEQUENCE_BYTES
         for block in range(3):

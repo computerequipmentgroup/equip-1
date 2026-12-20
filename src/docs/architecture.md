@@ -22,7 +22,7 @@ FastAPI daemon (src/equip1d/api.py, service.py)
 
 ## Core principles
 
-- **One FireWire owner:** `DvSource` starts one long-lived `dvgrab -format raw -` process when a camera is present. dvgrab/AV-C and first-byte stream detection classify the stream as raw DV or native HDV/MPEG-TS, and recording/preview consume that same byte stream instead of fighting for the camera.
+- **One FireWire owner:** `DvSource` starts one long-lived `dvgrab -format raw -` process when a camera is present. dvgrab/AV-C and first-byte stream detection classify the stream as raw DV (DV25/DVCPRO50), DVCPRO HD or native HDV/MPEG-TS, and recording/preview consume that same byte stream instead of fighting for the camera.
 - **Recording is priority:** preview subscribers use bounded drop-oldest queues. If a browser or HDMI stream stalls, preview glitches before recording is allowed to back up.
 - **State is centralized:** `Equip1Daemon.snapshot()` returns a single `DaemonState` object. UIs should render from this state rather than duplicating hardware probes.
 - **Device settings are INI-backed:** `/etc/equip1/equip-1.ini` is the persistent user-facing settings file. Environment variables still override it for development and debugging.

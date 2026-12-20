@@ -9,6 +9,7 @@ import subprocess
 import threading
 import time
 
+from . import dif
 from .dvmetadata import DvRecordingDateScanner, DvTimecodeScanner
 from .logging import debug_enabled, log, should_log
 
@@ -16,7 +17,21 @@ from .logging import debug_enabled, log, should_log
 StreamFormat = str
 STREAM_FORMAT_DV: StreamFormat = "dv"
 STREAM_FORMAT_HDV: StreamFormat = "hdv"
+# DVCPRO HD (SMPTE 370M, 100 Mb/s DIF). DV25 and DVCPRO50 stay "dv": they
+# share the DV container/tag handling, only the frame size differs.
+STREAM_FORMAT_DVCPROHD: StreamFormat = "dvcprohd"
 STREAM_FORMAT_UNKNOWN: StreamFormat = "unknown"
+DIF_STREAM_FORMATS = frozenset({STREAM_FORMAT_DV, STREAM_FORMAT_DVCPROHD})
+
+# Without a DIF frame start or a TS packet run in this many bytes, fall back
+# to DV as before. Two of the largest DIF frames plus a sequence: a DVCPRO HD
+# stream that starts mid-frame always shows a frame start well before this.
+FORMAT_PROBE_FALLBACK_BYTES = 2 * dif.MAX_FRAME_BYTES + dif.DIF_SEQUENCE_BYTES
+# MPEG-TS sync bytes checked per candidate run (fewer if the probe is short).
+TS_SYNC_PACKETS_MIN = 3
+TS_SYNC_PACKETS_MAX = 16
+# DVCPRO HD moves ~14.4 MB/s; give dvgrab about 0.3 s of pipe slack.
+HD_PIPE_BYTES = 4 * 1024 * 1024
 
 # MPEG-2 sequence header (ISO/IEC 13818-2 6.2.2.1), used once per HDV stream
 # to tell 50 Hz from 60 Hz. HDV1 is 1280x720, HDV2 1440x1080 (some encoders
@@ -117,6 +132,7 @@ class DvSource:
         # Target kernel pipe size between dvgrab and our reader (bytes). Non-root
         # is capped at /proc/sys/fs/pipe-max-size, so we degrade gracefully.
         self._pipe_size = int(os.environ.get("EQUIP1_DV_PIPE_BYTES", str(1024 * 1024)))
+        self._read_fd: int | None = None
         self._proc: asyncio.subprocess.Process | None = None
         # The pipe is drained by a blocking thread (not the event loop) so preview
         # transcoding / websocket / HTTP load can never delay reads and starve the
@@ -169,16 +185,23 @@ class DvSource:
 
         self._date_scanner = DvRecordingDateScanner()
         self._timecode_scanner = DvTimecodeScanner()
+        # Cleared if a scanner ever raises: metadata is best effort and must
+        # never stop the reader thread (and with it the recording).
+        self._scan_dif_metadata = True
         self._latest_recording_datetime = None
         self._latest_timecode = None
         self._stream_format: StreamFormat = STREAM_FORMAT_UNKNOWN
         # 50 Hz or not, for status answers such as the camera REC trigger's
-        # signal mode. DV: the DSF bit of the first frame, read once at
-        # classification. HDV: the MPEG-2 frame rate, looked for in at most
-        # HDV_RATE_PROBE_BYTES after classification with bytes.find only.
+        # signal mode. DV and DVCPRO HD: the DIF profile, else the DSF bit of
+        # the first frame, read once at classification. HDV: the MPEG-2 frame
+        # rate, looked for in at most HDV_RATE_PROBE_BYTES after
+        # classification with bytes.find only.
         self._dv_dsf_50: bool | None = None
         self._hdv_fifty_hz: bool | None = None
         self._hdv_rate_probe_left = 0
+        self._dif_profile: dif.DifProfile | None = None
+        # AV/C OUTPUT SIGNAL MODE as printed by the patched dvgrab (diagnostics).
+        self._avc_signal_mode: int | None = None
         self._format_probe = bytearray()
         # Sniff a small accumulated window before falling back to DV. This keeps
         # short first reads from permanently misclassifying native HDV/MPEG-TS as
@@ -212,13 +235,23 @@ class DvSource:
 
     @property
     def stream_is_50hz(self) -> bool | None:
-        """True for 625/50 DV or 25/50 fps HDV; None while not known."""
+        """True for 625/50 DV, 50 Hz DVCPRO HD or 25/50 fps HDV; None while not known."""
 
-        if self._stream_format == STREAM_FORMAT_DV:
-            return self._dv_dsf_50
+        if self._stream_format in DIF_STREAM_FORMATS:
+            profile = self._dif_profile
+            return profile.fifty_hz if profile is not None else self._dv_dsf_50
         if self._stream_format == STREAM_FORMAT_HDV:
             return self._hdv_fifty_hz
         return None
+
+    @property
+    def dif_profile(self) -> dif.DifProfile | None:
+        """DV25 / DVCPRO50 / DVCPRO HD profile of a DIF stream, else None."""
+        return self._dif_profile
+
+    @property
+    def avc_signal_mode(self) -> int | None:
+        return self._avc_signal_mode
 
     @property
     def capture_extension(self) -> str:
@@ -254,9 +287,12 @@ class DvSource:
         self._dif_normalizer_logged = False
         self._date_scanner = DvRecordingDateScanner()
         self._timecode_scanner = DvTimecodeScanner()
+        self._scan_dif_metadata = True
         self._latest_recording_datetime = None
         self._latest_timecode = None
         self._stream_format = STREAM_FORMAT_UNKNOWN
+        self._dif_profile = None
+        self._avc_signal_mode = None
         self._format_probe.clear()
         self._format_event = asyncio.Event()
         self._log("starting shared dvgrab DV/HDV source", always=True)
@@ -264,6 +300,7 @@ class DvSource:
         # can drain it independently of the event loop.
         read_fd, write_fd = os.pipe()
         self._set_pipe_size(read_fd)
+        self._read_fd = read_fd
         try:
             proc = await asyncio.create_subprocess_exec(
                 self.dvgrab_bin,
@@ -290,12 +327,12 @@ class DvSource:
         if proc.stderr is not None:
             self._stderr_task = asyncio.create_task(self._drain_stderr(proc.stderr))
 
-    def _set_pipe_size(self, fd: int) -> None:
+    def _set_pipe_size(self, fd: int, size: int | None = None) -> None:
         setter = getattr(fcntl, "F_SETPIPE_SZ", None)
         if setter is None:  # not Linux (e.g. dev on macOS)
             return
         try:
-            fcntl.fcntl(fd, setter, self._pipe_size)
+            fcntl.fcntl(fd, setter, size or self._pipe_size)
         except OSError:
             # Non-root can't exceed pipe-max-size; the default 64 KiB still works,
             # it just gives dvgrab a bit less slack.
@@ -331,6 +368,7 @@ class DvSource:
         self._latest_recording_datetime = None
         self._latest_timecode = None
         self._stream_format = STREAM_FORMAT_UNKNOWN
+        self._dif_profile = None
         self._format_probe.clear()
         if self._format_event is not None:
             self._format_event.set()
@@ -401,6 +439,8 @@ class DvSource:
                 if self._subscribers:
                     loop.call_soon_threadsafe(self._fanout, chunk)
         finally:
+            if self._read_fd == read_fd:
+                self._read_fd = None
             try:
                 os.close(read_fd)
             except OSError:
@@ -410,22 +450,30 @@ class DvSource:
     def _prepare_chunk(self, chunk: bytes, loop: asyncio.AbstractEventLoop) -> bytes:
         if self._stream_format == STREAM_FORMAT_UNKNOWN:
             self._format_probe.extend(chunk)
-            detected = self._detect_stream_format(
+            detected, profile, frame_start = self._classify_stream_at(
                 bytes(self._format_probe),
-                allow_dv_default=len(self._format_probe) >= self._format_probe_min_bytes,
+                allow_dv_default=len(self._format_probe)
+                >= max(self._format_probe_min_bytes, FORMAT_PROBE_FALLBACK_BYTES),
             )
-            self._set_stream_format(detected, loop)
+            self._set_stream_format(detected, loop, profile)
             if self._stream_format == STREAM_FORMAT_UNKNOWN:
                 # Do not feed unclassified bytes to ffmpeg or the DV DIF normalizer.
                 # If this turns out to be HDV, treating an early partial TS packet
                 # as DV corrupts the stream and blanks preview.
                 return b""
-            chunk = bytes(self._format_probe)
+            # dvgrab writes whole frames, so the first frame normally starts at
+            # 0. If not, drop the partial frame in front: the normalizer and
+            # the frame scanners count 80-byte blocks from the first byte.
+            chunk = bytes(self._format_probe[max(0, frame_start) :])
+            if frame_start > 0:
+                loop.call_soon_threadsafe(
+                    self._log, f"dropped {frame_start} bytes before the first DIF frame", True
+                )
             self._format_probe.clear()
             self._dv_dsf_50 = None
             self._hdv_fifty_hz = None
             self._hdv_rate_probe_left = 0
-            if self._stream_format == STREAM_FORMAT_DV and len(chunk) > 3:
+            if self._stream_format in DIF_STREAM_FORMATS and len(chunk) > 3:
                 self._dv_dsf_50 = bool(chunk[3] & 0x80)
             elif self._stream_format == STREAM_FORMAT_HDV:
                 self._hdv_rate_probe_left = HDV_RATE_PROBE_BYTES
@@ -434,14 +482,27 @@ class DvSource:
                 self._probe_hdv_frame_rate(chunk)
             return chunk
 
-        chunk = self._normalize_dif_chunk(chunk)
+        chunk = self._normalize_dif_chunk(chunk, loop)
+        if self._scan_dif_metadata:
+            try:
+                self._scan_dif_chunk(chunk, loop)
+            except Exception as exc:
+                self._scan_dif_metadata = False
+                loop.call_soon_threadsafe(
+                    log, f"dvsource: DV metadata scanning disabled after a parser error: {exc!r}", "warning"
+                )
+        return chunk
+
+    def _scan_dif_chunk(self, chunk: bytes, loop: asyncio.AbstractEventLoop) -> None:
         recorded_at = self._date_scanner.feed(chunk)
         if recorded_at is not None:
             self._latest_recording_datetime = recorded_at
         timecode = self._timecode_scanner.feed(chunk)
         if timecode is not None:
             self._latest_timecode = str(timecode)
-        return chunk
+        scanned = self._timecode_scanner.profile
+        if scanned is not None and scanned != self._dif_profile:
+            self._on_dif_profile_change(scanned, loop)
 
     def _probe_hdv_frame_rate(self, chunk: bytes) -> None:
         # Reader thread: bounded, C-speed, and it never alters the chunk. Any
@@ -457,71 +518,123 @@ class DvSource:
         self._hdv_fifty_hz = code in MPEG2_FRAME_RATE_CODES_50HZ
         self._hdv_rate_probe_left = 0
 
-    def _set_stream_format(self, stream_format: StreamFormat, loop: asyncio.AbstractEventLoop) -> None:
+    def _set_stream_format(
+        self,
+        stream_format: StreamFormat,
+        loop: asyncio.AbstractEventLoop,
+        profile: dif.DifProfile | None = None,
+    ) -> None:
         if stream_format == STREAM_FORMAT_UNKNOWN or self._stream_format != STREAM_FORMAT_UNKNOWN:
             return
+        # None for the DV fallback without a recognised frame start; the frame
+        # walker then fills it in from the first frames it parses.
+        self._dif_profile = profile
         self._stream_format = stream_format
+        if profile is not None:
+            self._grow_pipe_for(profile)
         loop.call_soon_threadsafe(self._notify_stream_format, stream_format)
 
+    def _grow_pipe_for(self, profile: dif.DifProfile) -> None:
+        # The pipe never shrinks again: dropping buffered bytes is not an option.
+        if profile.hd and self._read_fd is not None:
+            self._set_pipe_size(self._read_fd, max(self._pipe_size, HD_PIPE_BYTES))
+
     def _notify_stream_format(self, stream_format: StreamFormat) -> None:
-        self._log(f"detected {stream_format.upper()} stream", always=True)
+        profile = self._dif_profile
+        detail = f" ({profile.label})" if profile is not None and stream_format in DIF_STREAM_FORMATS else ""
+        self._log(f"detected {stream_format.upper()} stream{detail}", always=True)
         if self._format_event is not None:
             self._format_event.set()
+
+    def _on_dif_profile_change(self, profile: dif.DifProfile, loop: asyncio.AbstractEventLoop) -> None:
+        # Runs on the reader thread. A raw .dv capture can simply keep the new
+        # frames; an ffmpeg MOV/AVI mux was set up for the old profile (frame
+        # size, codec tag), so fail it cleanly instead of writing a broken file.
+        previous = self._dif_profile
+        self._dif_profile = profile
+        self._stream_format = STREAM_FORMAT_DVCPROHD if profile.hd else STREAM_FORMAT_DV
+        # A stream first taken as DV by the fallback still needs the HD pipe.
+        self._grow_pipe_for(profile)
+        if previous is None:
+            message = f"DIF stream identified as {profile.label}"
+        else:
+            message = f"DIF stream changed from {previous.label} to {profile.label}"
+        loop.call_soon_threadsafe(self._log, message, True)
+        muxing = self._rec_queue is not None and self._rec_proc is not None
+        if muxing and self.recording_error is None and (previous is not None or profile.hd):
+            self.recording_error = f"{message} while recording"
 
     @staticmethod
     def _detect_stream_format(
         chunk: bytes,
         allow_dv_default: bool = True,
     ) -> StreamFormat:
+        return DvSource._classify_stream_at(chunk, allow_dv_default)[0]
+
+    @staticmethod
+    def _classify_stream_at(
+        chunk: bytes,
+        allow_dv_default: bool = True,
+    ) -> tuple[StreamFormat, dif.DifProfile | None, int]:
+        """Return (format, DIF profile or None, offset of the first DIF frame or -1)."""
+        # A DIF frame start (header + subcode + VAUX + audio block order) is
+        # checked first: it is a much stronger signature than three TS sync
+        # bytes, which turn up by chance in about 0.5% of 128 KiB DIF reads.
+        profile, frame_start = dif.classify_dif(chunk)
+        if profile is not None:
+            return (STREAM_FORMAT_DVCPROHD if profile.hd else STREAM_FORMAT_DV), profile, frame_start
         # Native HDV is MPEG-2 transport stream: 188-byte packets with 0x47 sync.
         # Search the accumulated probe buffer for any packet run, not just the
         # alignment of the latest read. Some cameras/dvgrab builds can produce a
         # short first read, and permanently defaulting that read to DV corrupts HDV.
-        required_packets = 3
-        if len(chunk) >= 188 * required_packets:
-            limit = len(chunk) - (188 * required_packets) + 1
-            for start in range(limit):
-                if chunk[start] != 0x47:
-                    continue
-                if all(
-                    chunk[start + 188 * packet] == 0x47
-                    for packet in range(required_packets)
-                ):
-                    return STREAM_FORMAT_HDV
+        if DvSource._find_ts_packet_run(chunk) >= 0:
+            return STREAM_FORMAT_HDV, None, -1
         if not allow_dv_default:
-            return STREAM_FORMAT_UNKNOWN
+            return STREAM_FORMAT_UNKNOWN, None, -1
         # dvgrab stdout otherwise contains raw DV DIF frames. Defaulting to DV
-        # after a short probe preserves existing behaviour and lets the DV header
-        # normalizer run for DV sources without misclassifying short HDV reads.
-        return STREAM_FORMAT_DV
+        # after the probe window preserves existing behaviour and lets the DV
+        # header normalizer run for DV sources whose headers did not match.
+        return STREAM_FORMAT_DV, None, -1
 
-    def _normalize_dif_chunk(self, chunk: bytes) -> bytes:
+    @staticmethod
+    def _find_ts_packet_run(chunk: bytes) -> int:
+        # Every packet of a real TS has the sync byte, so checking up to 16 in a
+        # row costs nothing for HDV and makes a chance match on DIF video data
+        # negligible. Short probes still need only three.
+        size = 188
+        start = chunk.find(b"\x47")
+        while start >= 0:
+            available = (len(chunk) - start - 1) // size + 1
+            if available < TS_SYNC_PACKETS_MIN:
+                return -1
+            packets = min(available, TS_SYNC_PACKETS_MAX)
+            if all(chunk[start + size * packet] == 0x47 for packet in range(1, packets)):
+                return start
+            start = chunk.find(b"\x47", start + 1)
+        return -1
+
+    def _normalize_dif_chunk(self, chunk: bytes, loop: asyncio.AbstractEventLoop | None = None) -> bytes:
         if not self._normalize_dif_headers or not chunk:
             return chunk
 
-        data = bytearray(chunk)
         first_block = (80 - self._dif_stream_offset) % 80
-        changed = 0
-        for offset in range(first_block, len(data), 80):
-            block_id = data[offset]
-            section = block_id & 0xF0
-            if section in (0x10, 0x30):
-                normalized = section | 0x0F
-            elif section in (0x50, 0x70, 0x90):
-                normalized = section | 0x07
-            else:
-                continue
-            if normalized != block_id:
-                data[offset] = normalized
-                changed += 1
-
         self._dif_stream_offset = (self._dif_stream_offset + len(chunk)) % 80
+        try:
+            chunk, changed = dif.normalize_dif_ids(chunk, first_block)
+        except Exception as exc:
+            # Pass the bytes through unchanged rather than lose the recording.
+            self._normalize_dif_headers = False
+            message = f"dvsource: DIF header normalizer disabled after an error: {exc!r}"
+            if loop is not None:
+                loop.call_soon_threadsafe(log, message, "warning")
+            else:
+                log(message, level="warning")
+            return chunk
         if changed:
             self._dif_normalized_blocks += changed
             if not self._dif_normalizer_logged:
                 self._dif_normalizer_logged = True
                 self._log("normalizing non-standard DV DIF headers", always=True)
-            return bytes(data)
         return chunk
 
     def _fanout(self, chunk: bytes) -> None:
@@ -540,6 +653,7 @@ class DvSource:
         self._latest_recording_datetime = None
         self._latest_timecode = None
         self._stream_format = STREAM_FORMAT_UNKNOWN
+        self._dif_profile = None
         self._format_probe.clear()
         if self._format_event is not None:
             self._format_event.set()
@@ -600,25 +714,8 @@ class DvSource:
         suffix = path.suffix.lower()
         if suffix not in {".mov", ".avi"}:
             return open(path, "wb", buffering=0)
-        if self._stream_format == STREAM_FORMAT_HDV:
-            raise RuntimeError(f"{suffix} recording is only available for DV streams")
         proc = subprocess.Popen(
-            [
-                ffmpeg_bin,
-                "-y",
-                "-hide_banner",
-                "-loglevel",
-                "error",
-                "-f",
-                "dv",
-                "-i",
-                "pipe:0",
-                "-map",
-                "0",
-                "-c",
-                "copy",
-                str(path),
-            ],
+            self._recording_mux_command(path, ffmpeg_bin),
             stdin=subprocess.PIPE,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
@@ -628,6 +725,40 @@ class DvSource:
             raise RuntimeError("Could not open ffmpeg stdin for recording")
         self._rec_proc = proc
         return proc.stdin
+
+    def _recording_mux_command(self, path: Path, ffmpeg_bin: str) -> list[str]:
+        suffix = path.suffix.lower()
+        if self._stream_format == STREAM_FORMAT_HDV:
+            raise RuntimeError(f"{suffix} recording is only available for DV streams")
+        command = [
+            ffmpeg_bin,
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "dv",
+            "-i",
+            "pipe:0",
+            "-map",
+            "0",
+            "-c",
+            "copy",
+        ]
+        profile = self._dif_profile
+        if profile is not None and profile.channels > 1 and suffix != ".mov":
+            # ffmpeg writes the DV25 'dvsd' tag for DVCPRO50 and DVCPRO HD in
+            # AVI, which editors then misread; MOV is the only container offered.
+            raise RuntimeError(f"{suffix} recording is not available for {profile.label}; use MOV or DV")
+        if profile is not None and profile.hd:
+            if not profile.ffmpeg_supported or profile.mov_tag is None:
+                raise RuntimeError(f"{profile.label} can only be recorded as raw .dv")
+            # movenc derives DVCPRO HD tags from the time base and picks the
+            # 60 Hz tags (dvh6/dvhp) for 50 Hz material; a forced -tag:v is
+            # only honoured below normal strictness.
+            command.extend(["-strict", "unofficial", "-tag:v", profile.mov_tag])
+        command.append(str(path))
+        return command
 
     def recording_stats(self) -> dict[str, float | int | None]:
         with self._rec_stats_lock:
@@ -759,4 +890,9 @@ class DvSource:
                 return
             if not line:
                 return
-            self._log(f"dvgrab: {line.decode(errors='replace').rstrip()}", always=True)
+            text = line.decode(errors="replace").rstrip()
+            mode = dif.parse_dvgrab_signal_mode(text)
+            if mode is not None:
+                self._avc_signal_mode = mode
+                text = f"{text} [{dif.describe_signal_mode(mode)}]"
+            self._log(f"dvgrab: {text}", always=True)
