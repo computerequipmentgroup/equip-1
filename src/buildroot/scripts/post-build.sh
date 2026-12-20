@@ -198,8 +198,30 @@ if [ -n "$UBOOT_ROCKCHIP" ] && [ -s "$UBOOT_ROCKCHIP" ]; then
     cp "$UBOOT_ROCKCHIP" "$IMAGES_DIR/u-boot-rockchip.bin"
     echo "==> Copied u-boot-rockchip.bin to images/"
 else
-    echo "WARNING: u-boot-rockchip.bin not found or empty in build dir"
+    echo "ERROR: u-boot-rockchip.bin not found or empty in build dir"
+    exit 1
 fi
+
+# genimage.cfg puts the bootloader in a GPT partition that starts at sector 34
+# (so FirstUsableLBA is 34, see src/docs/sd-card-layout.md). The RK3528 boot ROM
+# reads idbloader at sector 64, so the partition image is 15 KiB of padding
+# followed by u-boot-rockchip.bin. The partition ends at 16 MiB, where rootfs
+# starts.
+UBOOT_SIZE=$(stat -c %s "$IMAGES_DIR/u-boot-rockchip.bin")
+BOOTLOADER_PART_BYTES=$((16 * 1024 * 1024 - 17 * 1024))
+if [ "$((15 * 1024 + UBOOT_SIZE))" -gt "$BOOTLOADER_PART_BYTES" ]; then
+    echo "ERROR: u-boot-rockchip.bin ($UBOOT_SIZE bytes) does not fit before rootfs at 16 MiB"
+    exit 1
+fi
+{
+    dd if=/dev/zero bs=1024 count=15 2>/dev/null
+    cat "$IMAGES_DIR/u-boot-rockchip.bin"
+} > "$IMAGES_DIR/bootloader.img"
+echo "==> Wrote bootloader.img (idbloader at sector 64 of the card)"
+
+# README for the factory EQUIP1 volume (data.vfat in genimage.cfg). S15data
+# recognises the same file when it decides the volume is still empty.
+cp "${TARGET_DIR}/usr/share/equip1/data-volume/EQUIP1-README.TXT" "$IMAGES_DIR/equip1-data-readme.txt"
 
 ensure_aic8800_repo
 build_and_stage_aic8800

@@ -29,10 +29,11 @@ Community: [discord.gg/wpXmcb5mvK](https://discord.gg/wpXmcb5mvK)
 The recommended way to get started is to use a prebuilt Equip-1 image from GitHub Releases.
 
 1. Open the releases page: <https://github.com/computerequipmentgroup/equip-1/releases>
-2. Download the latest image for your hardware; Equip-1 uses the Rock 2F image.
-3. Install and open [balenaEtcher](https://etcher.balena.io/).
-4. In Etcher, choose the Equip-1 image, choose your microSD card, then click **Flash**.
-5. When flashing is complete, eject the card, insert it into Equip-1, and power the device over USB-C.
+2. Download the latest image for your hardware; Equip-1 uses the Rock 2F image (`.img.xz`).
+3. Flash the `.img.xz` with [Raspberry Pi Imager](https://www.raspberrypi.com/software/) (*Use custom*) or [balenaEtcher](https://etcher.balena.io/), with verification on.
+4. Eject the card, insert it into Equip-1, and power the device over USB-C. The first start expands the card's **EQUIP1** recording drive to the whole card.
+
+Do not format or partition the card on a computer. If Windows asks to format or initialize the disk, click **Cancel**. If a card stops starting, flash it again. See [`src/docs/flashing.md`](src/docs/flashing.md).
 
 To build and flash an image from source instead:
 
@@ -68,7 +69,7 @@ Connect a phone or laptop to the Equip-1 Wi-Fi network, open the dashboard, atta
 
 ### 3. Prepare capture storage
 
-Equip-1 records to `/data/captures` by default. At boot it prefers a non-root exFAT USB-A drive labelled `EQUIP1`; otherwise it falls back to the SD-card data partition. On a freshly flashed compressed image, first boot creates the missing SD-card recordings partition in the remaining free space, formats it as exFAT, labels it `EQUIP1`, and mounts it at `/data`.
+Equip-1 records to `/data/captures` by default. At boot it prefers a non-root exFAT USB-A drive labelled `EQUIP1`; otherwise it uses the SD card's EQUIP1 recording drive. A freshly flashed card carries a small EQUIP1 drive; the first start grows it to the whole card and formats it as exFAT. Nothing needs to be prepared on a computer.
 
 Recommended capture storage format:
 
@@ -77,7 +78,7 @@ Recommended capture storage format:
 - mount point on device: `/data`
 - captures path: `/data/captures`
 
-If automatic provisioning fails and the UI shows only rootfs-sized free space, create one exFAT partition labelled `EQUIP1` in the unallocated space after the flashed image partitions. Do not modify the boot/rootfs partitions and do not create two exFAT data partitions.
+If a computer reformatted the SD card's EQUIP1 drive, Equip-1 keeps using it (exFAT or FAT32, any label) and renames it back to `EQUIP1`; it never formats a drive that holds files. How the card is laid out and what happens to cards a computer changed: [`src/docs/sd-card-layout.md`](src/docs/sd-card-layout.md).
 
 ### 4. Record and export
 
@@ -128,6 +129,8 @@ The full source documentation lives in `src/docs/` and covers the runtime settin
 - [`src/docs/runtime-settings.md`](src/docs/runtime-settings.md) — `/etc/equip1/equip-1.ini` sections, common keys, and environment overrides.
 - [`src/docs/mp4-export.md`](src/docs/mp4-export.md) — MP4 sidecar export flow, OLED labels, and quality presets.
 - [`src/docs/storage-captures-usb.md`](src/docs/storage-captures-usb.md) — capture storage, `/data/captures`, USB switching, and USB-C mass-storage mode.
+- [`src/docs/flashing.md`](src/docs/flashing.md) — flashing the SD card, what to click when a computer asks, recovery.
+- [`src/docs/sd-card-layout.md`](src/docs/sd-card-layout.md) — SD card partition layout, why Windows broke older cards, and how first boot handles every card state.
 - [`src/docs/buildroot-image.md`](src/docs/buildroot-image.md) — image build flow, rootfs overlay, init ordering, and runtime logs.
 - [`src/docs/daemon-api.md`](src/docs/daemon-api.md) — daemon state model, commands, HTTP endpoints, streams, and WebSocket events.
 - [`src/docs/dv-stream-recording-preview.md`](src/docs/dv-stream-recording-preview.md) — FireWire capture path, recording, browser preview, and HDMI/VLC output.

@@ -16,7 +16,7 @@ At boot, `S15data` creates `/data/captures` and chooses storage in this order:
 
 1. A non-root exFAT partition labelled `EQUIP1`.
 2. If no labelled partition exists, exactly one non-root exFAT partition.
-3. SD/rootfs fallback partition.
+3. The SD card's recordings partition: the largest exFAT/FAT volume after rootfs, preferring label `EQUIP1` (first boot grows the image's small factory volume to the card; see [sd-card-layout.md](sd-card-layout.md)).
 
 See [buildroot/usb-recording-storage.md](buildroot/usb-recording-storage.md) for operator-level USB preparation and expected logs.
 

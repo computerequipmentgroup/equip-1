@@ -36,7 +36,7 @@ The script writes `dist/equip1-update.tar.gz`. Attach that asset to the GitHub r
 | `src/buildroot/configs/linux.config` | ROCK 2F kernel config fragment |
 | `src/buildroot/configs/linux-pi5.config` | Raspberry Pi 5 kernel config fragment |
 | `src/buildroot/configs/u-boot.config` | ROCK 2F U-Boot config fragment |
-| `src/buildroot/configs/genimage.cfg` | ROCK 2F disk image partition layout |
+| `src/buildroot/configs/genimage.cfg` | ROCK 2F disk image partition layout (see [sd-card-layout.md](sd-card-layout.md)) |
 | `src/buildroot/configs/genimage-pi5.cfg` | Raspberry Pi 5 disk image partition layout |
 | `src/buildroot/dts/` | DTS overlays compiled into `/boot/overlay-user/*.dtbo` |
 | `src/buildroot/external/` | Buildroot external tree for `dvgrab` (our fork computerequipmentgroup/dvgrab, pinned by commit) and FireWire libraries |
@@ -63,7 +63,7 @@ BusyBox init runs scripts in lexical order:
 | Script | Responsibility |
 | --- | --- |
 | `S10loopback` | Bring up loopback networking |
-| `S15data` | Prepare `/data` from USB-A storage or SD fallback |
+| `S15data` | Prepare `/data` from USB-A storage or the SD EQUIP1 volume (grows it on first boot, adopts volumes a computer reformatted; never blocks boot, see [sd-card-layout.md](sd-card-layout.md)) |
 | `S20boot-debug` | Optional early debug breadcrumbs |
 | `S50network` | Start Wi-Fi AP, client mode, or disabled networking; reports IP URLs and falls back to AP if client Wi-Fi fails |
 | `S60equip1d` | Start FastAPI daemon on port `80` |

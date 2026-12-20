@@ -1,14 +1,27 @@
 #!/bin/sh
 # Mount the recordings data partition at /data.
 #
-# Preferred layout:
-#   - SD card: boot/rootfs
-#   - USB-A drive/SSD: exFAT partition for captures
+# Storage preference:
+#   1. a non-root exFAT partition labelled EQUIP1 on a USB-A drive/SSD;
+#   2. the recordings partition on the SD card.
 #
-# Prefer a non-root-disk exFAT partition labelled EQUIP1. If none exists, use a
-# single unambiguous non-root exFAT partition. Otherwise fall back to the next
-# partition after rootfs, creating and formatting that SD-card recordings partition
-# on first boot when a compressed-image flash left the rest of the card free.
+# SD card layout (src/docs/sd-card-layout.md):
+#   bootloader partition | rootfs | recordings (exFAT, label EQUIP1)
+# Release images ship the recordings partition as a small, empty factory FAT
+# volume labelled EQUIP1, so a freshly flashed card already shows an EQUIP1
+# drive on Windows/macOS and nobody has a reason to partition or format it.
+# While that volume (or any other volume after rootfs) is still empty, first
+# boot grows it to the end of the card and formats it exFAT. Cards a computer
+# changed are adopted: an exFAT/FAT volume after rootfs with any label or
+# cluster size is used and relabelled EQUIP1 where possible; a missing
+# recordings partition is created in the free space after rootfs.
+#
+# Boot-safety rules:
+#   - never write to rootfs or to anything before its end (bootloader area);
+#   - never format a volume that has user files on it;
+#   - never block the init chain: slow steps run with timeouts and this script
+#     stops waiting after EQUIP1_DATA_BOOT_DEADLINE seconds;
+#   - log every decision to boot-crumb.log (exported to /data/logs).
 
 if [ -r /etc/equip1/settings-env.sh ]; then
     . /etc/equip1/settings-env.sh
@@ -26,16 +39,112 @@ MOUNT_OPTS="${EQUIP1_DATA_MOUNT_OPTS:-noatime}"
 MOUNT_TIMEOUT="${EQUIP1_DATA_MOUNT_TIMEOUT:-15}"
 USB_WAIT_SECS="${EQUIP1_USB_DATA_WAIT_SECS:-0}"
 BOOT_DIAGNOSTICS="${EQUIP1_DATA_BOOT_DIAGNOSTICS:-0}"
-LOG_DIR="/var/log/equip1"
+BOOT_DEADLINE="${EQUIP1_DATA_BOOT_DEADLINE:-90}"
+MKFS_TIMEOUT="${EQUIP1_DATA_MKFS_TIMEOUT:-120}"
+TOOL_TIMEOUT="${EQUIP1_DATA_TOOL_TIMEOUT:-30}"
+# Grow/create only when it gains at least 128 MiB.
+MIN_FREE_SECTORS="${EQUIP1_DATA_MIN_FREE_SECTORS:-262144}"
+LOG_DIR="${EQUIP1_LOG_DIR:-/var/log/equip1}"
 BOOT_LOG="$LOG_DIR/boot-crumb.log"
+RUN_DIR="${EQUIP1_RUN_DIR:-/run}"
+STATE_DIR="${EQUIP1_STATE_DIR:-/var/lib/equip1}"
+SYSFS="${EQUIP1_SYSFS:-/sys}"
+PROC_MOUNTS="${EQUIP1_PROC_MOUNTS:-/proc/mounts}"
+# Written for equip1-storage-switch / equip1-usb-storage: the SD data partition
+# this boot selected.
+SD_DATA_PART_FILE="$RUN_DIR/equip1-sd-data-part"
+# Present while a recordings partition is being (re)formatted. If boot dies in
+# the middle, the next boot finishes the format instead of leaving a broken
+# volume behind. Lives on rootfs, which travels with the card.
+FORMAT_PENDING="$STATE_DIR/data-format.pending"
+LATE_FLAG="$RUN_DIR/S15data.late"
+PROBE_MNT="$RUN_DIR/S15data.probe"
+FACTORY_README="EQUIP1-README.TXT"
+FACTORY_TAG="equip1-factory-volume: 1"
+GPT_BASIC_DATA_CODE="0700"
 
 log() {
     mkdir -p "$LOG_DIR" 2>/dev/null || true
     echo "$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null) S15data: $*" >>"$BOOT_LOG" 2>/dev/null || true
 }
 
+log_lines() {
+    prefix="$1"
+    file="$2"
+    [ -s "$file" ] || return 0
+    while IFS= read -r line; do
+        log "$prefix: $line"
+    done <"$file"
+}
+
+# Test seams. Production uses the real block devices; tests/test_windows_card_states.sh
+# points EQUIP1_S15DATA_HOOKS at a file that redefines these for disk-image files.
+is_blockdev() {
+    [ -b "$1" ]
+}
+
+raw_dev() {
+    echo "$1"
+}
+
+if [ -n "${EQUIP1_S15DATA_HOOKS:-}" ] && [ -r "$EQUIP1_S15DATA_HOOKS" ]; then
+    . "$EQUIP1_S15DATA_HOOKS"
+fi
+
+now_s() {
+    date +%s 2>/dev/null || echo 0
+}
+
+nap() {
+    sleep 0.2 2>/dev/null || sleep 1
+}
+
+# run_timeout SECONDS OUTFILE COMMAND [ARGS...]
+# Runs COMMAND with stdout/stderr in OUTFILE. Returns its exit status, or 124
+# if it is still running after SECONDS. A process stuck in uninterruptible
+# I/O cannot be killed; it is left behind instead of blocking boot.
+run_timeout() {
+    rt_secs="$1"
+    rt_out="$2"
+    shift 2
+    "$@" >"$rt_out" 2>&1 &
+    rt_pid=$!
+    rt_end=$(( $(now_s) + rt_secs ))
+    while kill -0 "$rt_pid" 2>/dev/null; do
+        if [ "$(now_s)" -ge "$rt_end" ]; then
+            kill "$rt_pid" 2>/dev/null || true
+            nap
+            kill -9 "$rt_pid" 2>/dev/null || true
+            return 124
+        fi
+        nap
+    done
+    wait "$rt_pid"
+}
+
+# run_logged SECONDS NAME COMMAND [ARGS...]: run_timeout and log failures.
+run_logged() {
+    rl_secs="$1"
+    rl_name="$2"
+    shift 2
+    rl_out="$RUN_DIR/S15data.$rl_name.out"
+    run_timeout "$rl_secs" "$rl_out" "$@"
+    rl_status=$?
+    if [ "$rl_status" -eq 124 ]; then
+        log "$rl_name timed out after ${rl_secs}s: $*"
+    elif [ "$rl_status" -ne 0 ]; then
+        log "$rl_name failed (exit $rl_status): $*"
+        log_lines "$rl_name" "$rl_out"
+    fi
+    return "$rl_status"
+}
+
+mounted_at() {
+    awk -v m="$1" '$2 == m { found=1 } END { exit found ? 0 : 1 }' "$PROC_MOUNTS" 2>/dev/null
+}
+
 mounted_at_data() {
-    awk -v m="$DATA_MNT" '$2 == m { found=1 } END { exit found ? 0 : 1 }' /proc/mounts 2>/dev/null
+    mounted_at "$DATA_MNT"
 }
 
 dump_usb_state() {
@@ -47,7 +156,7 @@ dump_usb_state() {
         echo "--- blkid ---"
         blkid 2>&1 || true
         echo "--- /sys/block/sd* ---"
-        for disk_path in /sys/block/sd*; do
+        for disk_path in "$SYSFS"/block/sd*; do
             [ -e "$disk_path" ] || continue
             disk="$(basename "$disk_path")"
             echo "$disk: removable=$(cat "$disk_path/removable" 2>/dev/null || echo '?') size=$(cat "$disk_path/size" 2>/dev/null || echo '?')"
@@ -95,6 +204,17 @@ partition_number() {
     esac
 }
 
+part_dev() {
+    pd_disk="$1"
+    pd_num="$2"
+    case "$pd_disk" in
+        *mmcblk*|*nvme*) echo "${pd_disk}p${pd_num}" ;;
+        *)               echo "${pd_disk}${pd_num}" ;;
+    esac
+}
+
+# Legacy lookup: the partition entry right after rootfs. Still the right answer
+# for every layout this project ships; used as a last resort.
 sd_data_part_from_rootfs_disk() {
     rootdev="$(root_part_from_rootfs)"
     [ -n "$rootdev" ] || return 1
@@ -109,135 +229,171 @@ sd_data_part_from_rootfs_disk() {
     esac
 }
 
+# --- kernel view of the card (sysfs) -------------------------------------
+
+sys_part_dir() {
+    echo "$SYSFS/block/$(basename "$(partition_disk "$1")")/$(basename "$1")"
+}
+
+part_start() {
+    cat "$(sys_part_dir "$1")/start" 2>/dev/null
+}
+
+part_size() {
+    cat "$(sys_part_dir "$1")/size" 2>/dev/null
+}
+
+part_name() {
+    sed -n 's/^PARTNAME=//p' "$(sys_part_dir "$1")/uevent" 2>/dev/null | head -1
+}
+
+disk_sectors() {
+    cat "$SYSFS/block/$(basename "$1")/size" 2>/dev/null
+}
+
+# All partitions the kernel sees on DISK, as device paths.
+disk_parts() {
+    dp_name="$(basename "$1")"
+    for dp_dir in "$SYSFS/block/$dp_name/$dp_name"*; do
+        [ -r "$dp_dir/partition" ] || continue
+        echo "$(dirname "$1")/$(basename "$dp_dir")"
+    done
+}
+
+is_number() {
+    case "$1" in ''|*[!0-9]*) return 1 ;; *) return 0 ;; esac
+}
+
+# --- partition table ------------------------------------------------------
+
 reread_partitions() {
     disk="$1"
-    partprobe "$disk" >/dev/null 2>&1 || true
+    run_timeout "$TOOL_TIMEOUT" "$RUN_DIR/S15data.partprobe.out" partprobe "$disk" || true
     blockdev --rereadpt "$disk" >/dev/null 2>&1 || true
     mdev -s >/dev/null 2>&1 || true
     sleep 1
 }
 
-last_free_region_sectors() {
-    disk="$1"
-    # parted -m prints free-space lines like:
-    #   1:2115003s:62333918s:60218916s:free;
-    # where field 2 is the start sector and field 4 is the size. Use the last
-    # free region so existing boot/rootfs partitions remain intact.
-    parted -m -s "$disk" unit s print free 2>/dev/null \
-        | awk -F: '/:free;$/ { start=$2; size=$4 } END { if (start != "" && size != "") { sub(/s$/, "", start); sub(/s$/, "", size); print start " " size } }'
+GPT_HDR=""
+
+read_gpt_header() {
+    GPT_HDR="$RUN_DIR/S15data.gpt-header"
+    rm -f "$GPT_HDR"
+    dd if="$(raw_dev "$1")" of="$GPT_HDR" bs=512 skip=1 count=1 2>/dev/null || true
+    [ -s "$GPT_HDR" ]
 }
 
-partition_table_type() {
-    disk="$1"
-    parted -m -s "$disk" print 2>/dev/null | awk -F: 'NR == 2 { print $6; exit }'
+# gpt_u64 OFFSET: little-endian 64-bit field of the header read above.
+gpt_u64() {
+    od -An -t u8 -j "$1" -N 8 "$GPT_HDR" 2>/dev/null | tr -d ' \n'
 }
 
 disk_has_gpt_header() {
     disk="$1"
-    sig="$(dd if="$disk" bs=512 skip=1 count=1 2>/dev/null | dd bs=8 count=1 2>/dev/null || true)"
+    read_gpt_header "$disk" || return 1
+    sig="$(dd if="$GPT_HDR" bs=8 count=1 2>/dev/null || true)"
     [ "$sig" = "EFI PART" ]
 }
 
+partition_table_type() {
+    if disk_has_gpt_header "$1"; then
+        echo gpt
+    else
+        echo msdos
+    fi
+}
+
+# Log the partition table as the kernel sees it, plus the GPT header fields
+# that Windows is known to rewrite (src/docs/sd-card-layout.md).
+log_card_layout() {
+    disk="$1"
+    log "card $disk: $(disk_sectors "$disk") sectors, table $(partition_table_type "$disk")"
+    if disk_has_gpt_header "$disk"; then
+        alt="$(gpt_u64 32)"
+        first="$(gpt_u64 40)"
+        last="$(gpt_u64 48)"
+        entries="$(gpt_u64 72)"
+        log "GPT header: first_usable=$first last_usable=$last entries_lba=$entries backup_lba=$alt"
+        if is_number "$first" && is_number "$entries" && [ "$first" -ne $((entries + 32)) ]; then
+            log "warning: GPT first_usable ($first) != entries_lba+32; Windows may rewrite this table so Linux cannot read it (image older than the robust-card layout?)"
+        fi
+    fi
+    for lp in $(disk_parts "$disk"); do
+        log "  $(basename "$lp"): start=$(part_start "$lp") size=$(part_size "$lp") name='$(part_name "$lp")' type=$(part_fstype "$lp") label='$(blkid_field LABEL "$lp")'"
+    done
+}
+
+# Compressed-image flashers and dd write the small image GPT verbatim to larger
+# cards, leaving the backup GPT at the old image end. Linux then does not see
+# the free space, and Windows rewrites the table the next time it sees the card.
+# Move the backup to the real end of the card (like scripts/flash.sh does).
+# With "force", also run when the header fields cannot be read (before the
+# table is changed anyway); without it, never write the card blindly.
 repair_gpt_backup_header() {
     disk="$1"
-
-    # Compressed-image flashers write the small image GPT verbatim to larger SD
-    # cards. The backup GPT then remains at the old image end, so parted may not
-    # see the unallocated card space. Move the backup GPT to the real device end
-    # before looking for a free region, matching scripts/flash.sh's host path.
+    force="${2:-}"
     disk_has_gpt_header "$disk" || return 0
+
+    alt="$(gpt_u64 32)"
+    total="$(disk_sectors "$disk")"
+    if is_number "$alt" && is_number "$total"; then
+        [ "$alt" -eq $((total - 1)) ] && return 0
+    elif [ -z "$force" ]; then
+        log "cannot read GPT backup location on $disk; leaving the table as it is"
+        return 0
+    fi
 
     if ! command -v sgdisk >/dev/null 2>&1; then
         log "cannot repair GPT on $disk: sgdisk is not installed"
         return 1
     fi
 
-    log "ensuring GPT backup header on $disk is at end of device"
-    if sgdisk -e "$disk" >/run/S15data.sgdisk.out 2>&1; then
-        reread_partitions "$disk"
+    log "moving GPT backup header on $disk to the end of the card (backup_lba=${alt:-?}, card has ${total:-?} sectors)"
+    if run_logged "$TOOL_TIMEOUT" sgdisk-e sgdisk -e "$disk"; then
         return 0
     fi
-
-    while IFS= read -r line; do
-        log "sgdisk -e error for $disk: $line"
-    done </run/S15data.sgdisk.out
     return 1
 }
 
-provision_sd_data_part() {
-    disk="$(root_disk_from_rootfs 2>/dev/null || true)"
-    [ -n "$disk" ] || { log "cannot provision SD data partition: rootfs disk not found"; return 1; }
+# --- volume content -------------------------------------------------------
 
-    part="$(sd_data_part_from_rootfs_disk 2>/dev/null || true)"
-    [ -n "$part" ] || { log "cannot provision SD data partition: unsupported rootfs disk $disk"; return 1; }
-
-    if [ -b "$part" ]; then
-        log "SD data partition $part already exists; provisioning not needed"
-        return 0
-    fi
-
-    if ! command -v parted >/dev/null 2>&1; then
-        log "cannot provision SD data partition: parted is not installed"
-        return 1
-    fi
-    if ! command -v mkfs.exfat >/dev/null 2>&1; then
-        log "cannot provision SD data partition: mkfs.exfat is not installed"
-        return 1
-    fi
-    if ! repair_gpt_backup_header "$disk"; then
-        log "cannot provision SD data partition on $disk: GPT backup-header repair failed"
-        return 1
-    fi
-
-    table="$(partition_table_type "$disk")"
-    if [ -n "$table" ] && [ "$table" != "gpt" ] && [ "$table" != "msdos" ]; then
-        log "cannot provision SD data partition on $disk: unsupported partition table $table"
-        return 1
-    fi
-
-    set -- $(last_free_region_sectors "$disk")
-    start="${1:-}"
-    size="${2:-}"
-    case "$start$size" in
-        ''|*[!0-9]*) log "cannot provision SD data partition on $disk: no usable free region found"; return 1 ;;
-    esac
-    if [ "$start" -lt 2048 ]; then
-        log "cannot provision SD data partition on $disk: suspicious free-region start ${start}s"
-        return 1
-    fi
-    min_sectors="${EQUIP1_DATA_MIN_FREE_SECTORS:-262144}"
-    case "$min_sectors" in ''|*[!0-9]*) min_sectors=262144 ;; esac
-    if [ "$size" -lt "$min_sectors" ]; then
-        log "cannot provision SD data partition on $disk: free region is only ${size}s"
-        return 1
-    fi
-
-    data_num="$(partition_number "$part")"
-    case "$data_num" in ''|*[!0-9]*) log "cannot provision SD data partition: could not infer partition number from $part"; return 1 ;; esac
-
-    log "creating SD recordings partition on $disk from sector ${start}s to end"
-    if ! parted -s "$disk" mkpart recordings "${start}s" 100%; then
-        log "could not create SD recordings partition on $disk"
-        return 1
-    fi
-    if [ "$table" = "gpt" ]; then
-        parted -s "$disk" name "$data_num" recordings >/dev/null 2>&1 || true
-        parted -s "$disk" set "$data_num" msftdata on >/dev/null 2>&1 || true
-    fi
-
-    reread_partitions "$disk"
-    tries=0
-    while [ ! -b "$part" ] && [ "$tries" -lt 10 ]; do
-        reread_partitions "$disk"
-        tries=$((tries + 1))
+# Print the names of user files in a mounted volume, ignoring what operating
+# systems and Equip-1 itself put on an otherwise empty volume.
+volume_user_files() {
+    ls -A "$1" 2>/dev/null | while IFS= read -r name; do
+        case "$name" in
+            "System Volume Information"|'$RECYCLE.BIN'|RECYCLER|desktop.ini|Thumbs.db) continue ;;
+            .Spotlight-V100|.fseventsd|.Trashes|.TemporaryItems|.DS_Store|.apdisk|.VolumeIcon.icns|.Trash-*|._*) continue ;;
+            "$FACTORY_README")
+                grep -q "$FACTORY_TAG" "$1/$name" 2>/dev/null && continue ;;
+            captures)
+                [ -d "$1/$name" ] && [ -z "$(ls -A "$1/$name" 2>/dev/null)" ] && continue ;;
+            logs)
+                # Only logs Equip-1 exported itself.
+                [ -d "$1/$name" ] && [ -z "$(ls -A "$1/$name" 2>/dev/null | grep -v '\.log$')" ] && continue ;;
+        esac
+        echo "$name"
     done
-    [ -b "$part" ] || { log "created partition but $part did not appear"; return 1; }
+}
 
-    log "formatting SD recordings partition $part as exFAT label $DATA_LABEL"
-    if ! mkfs.exfat -n "$DATA_LABEL" "$part" >/run/S15data.mkfs.out 2>&1; then
-        while IFS= read -r line; do
-            log "mkfs.exfat error for $part: $line"
-        done </run/S15data.mkfs.out
+# probe_volume PART FSTYPE: mount read-only and set PROBE_FILES to the first
+# user files (empty when the volume is empty). Returns 1 if it cannot mount.
+PROBE_FILES=""
+probe_volume() {
+    pv_part="$1"
+    pv_type="$2"
+    PROBE_FILES=""
+    mkdir -p "$PROBE_MNT" 2>/dev/null || true
+    if mounted_at "$PROBE_MNT"; then
+        umount "$PROBE_MNT" 2>/dev/null || true
+    fi
+    if ! run_logged "$MOUNT_TIMEOUT" probe-mount mount -t "$pv_type" -o ro "$pv_part" "$PROBE_MNT"; then
+        return 1
+    fi
+    PROBE_FILES="$(volume_user_files "$PROBE_MNT" | head -5 | tr '\n' ' ')"
+    run_logged "$TOOL_TIMEOUT" probe-umount umount "$PROBE_MNT" || true
+    if mounted_at "$PROBE_MNT"; then
+        log "could not unmount probe of $pv_part; not changing it"
         return 1
     fi
     return 0
@@ -251,16 +407,439 @@ blkid_field() {
         *"$field="*|*LABEL=*|*UUID=*|*TYPE=*|/dev/*:*) ;;
         *) [ -n "$value" ] && { echo "$value"; return 0; } ;;
     esac
-    blkid "$part" 2>/dev/null | sed -n "s/.*$field=\"\([^\"]*\)\".*/\1/p" | head -1
+    blkid "$part" 2>/dev/null | sed -n "s/.* $field=\"\([^\"]*\)\".*/\1/p" | head -1
 }
 
 blkid_parts() {
     blkid 2>/dev/null | cut -d: -f1
 }
 
+# Filesystem type of an SD partition. Buildroot's BusyBox blkid is built
+# without FEATURE_BLKID_TYPE, so it prints LABEL/UUID but no TYPE; read the
+# boot-sector signatures instead (exFAT/NTFS OEM name, FAT BS_FilSysType,
+# ext2/3/4 superblock magic).
+part_fstype() {
+    pf_type="$(blkid_field TYPE "$1")"
+    if [ -n "$pf_type" ]; then
+        echo "$pf_type"
+        return 0
+    fi
+    pf_start="$(part_start "$1")"
+    is_number "$pf_start" || return 0
+    pf_buf="$RUN_DIR/S15data.bootsector"
+    rm -f "$pf_buf"
+    dd if="$(raw_dev "$(partition_disk "$1")")" of="$pf_buf" bs=512 skip="$pf_start" count=4 2>/dev/null || return 0
+    case "$(dd if="$pf_buf" bs=1 skip=3 count=8 2>/dev/null)" in
+        "EXFAT   ") echo exfat; return 0 ;;
+        "NTFS    ") echo ntfs; return 0 ;;
+    esac
+    [ "$(dd if="$pf_buf" bs=1 skip=82 count=5 2>/dev/null)" = FAT32 ] && { echo vfat; return 0; }
+    [ "$(dd if="$pf_buf" bs=1 skip=54 count=4 2>/dev/null)" = FAT1 ] && { echo vfat; return 0; }
+    [ "$(od -An -t x1 -j 1080 -N 2 "$pf_buf" 2>/dev/null | tr -d ' \n')" = "53ef" ] && echo ext4
+    return 0
+}
+
+# Filesystem type to pass to mount for a data partition.
+data_fstype() {
+    case "$(part_fstype "$1")" in
+        vfat|fat|fat16|fat32|msdos) echo vfat ;;
+        *)                          echo exfat ;;
+    esac
+}
+
+# --- SD recordings partition ----------------------------------------------
+
+ROOT_START=""
+ROOT_END=""
+
+# A partition may only be created, resized or formatted if it lies entirely
+# after rootfs on the boot card. This is what keeps the bootloader area and
+# rootfs safe whatever a computer did to the partition table.
+safe_data_target() {
+    st_part="$1"
+    st_disk="$2"
+    st_rootdev="$3"
+    [ "$st_part" != "$st_rootdev" ] || { log "refusing to touch $st_part: it is rootfs"; return 1; }
+    [ "$(partition_disk "$st_part")" = "$st_disk" ] || { log "refusing to touch $st_part: not on boot card $st_disk"; return 1; }
+    st_start="$(part_start "$st_part")"
+    is_number "$st_start" && is_number "$ROOT_END" || { log "refusing to touch $st_part: unknown position"; return 1; }
+    if [ "$st_start" -le "$ROOT_END" ]; then
+        log "refusing to touch $st_part: starts at ${st_start}s, before the end of rootfs (${ROOT_END}s)"
+        return 1
+    fi
+    return 0
+}
+
+# Sectors of free space after PART up to the end of the card's usable area.
+free_after_part() {
+    fa_part="$1"
+    fa_disk="$2"
+    fa_s="$(part_start "$fa_part")"
+    fa_z="$(part_size "$fa_part")"
+    fa_total="$(disk_sectors "$fa_disk")"
+    if ! is_number "$fa_s" || ! is_number "$fa_z" || ! is_number "$fa_total"; then
+        echo 0
+        return 0
+    fi
+    fa_end=$((fa_s + fa_z))
+    for fa_other in $(disk_parts "$fa_disk"); do
+        fa_s="$(part_start "$fa_other")"
+        if is_number "$fa_s" && [ "$fa_s" -ge "$fa_end" ]; then
+            echo 0
+            return 0
+        fi
+    done
+    if [ "$(partition_table_type "$fa_disk")" = "gpt" ]; then
+        fa_last=$((fa_total - 34))
+    else
+        fa_last=$((fa_total - 1))
+    fi
+    fa_free=$((fa_last - fa_end + 1))
+    [ "$fa_free" -gt 0 ] || fa_free=0
+    echo "$fa_free"
+}
+
+partition_guid() {
+    sgdisk -i "$2" "$1" 2>/dev/null | sed -n 's/^Partition unique GUID: *//p' | head -1
+}
+
+# GPT type of partition NUM on DISK, upper case; empty if unknown.
+partition_type_guid() {
+    sgdisk -i "$2" "$1" 2>/dev/null | sed -n 's/^Partition GUID code: *\([0-9A-Fa-f-]*\).*/\1/p' | head -1 | tr 'a-f' 'A-F'
+}
+
+# On GPT cards only Basic Data partitions (what Windows, macOS and Equip-1
+# create for exFAT/FAT) and Linux filesystem partitions (parted's default) can
+# be the recordings partition. A Microsoft Reserved or unknown partition may
+# still carry an old FAT boot sector from before Windows repartitioned; it is
+# never used or formatted.
+data_type_allowed() {
+    [ "$SEL_TABLE" = "gpt" ] || return 0
+    command -v sgdisk >/dev/null 2>&1 || return 0
+    dt_guid="$(partition_type_guid "$1" "$(partition_number "$2")")"
+    case "$dt_guid" in
+        ''|EBD0A0A2-B9E5-4433-87C0-68B6B72699C7|0FC63DAF-8483-4772-8E79-3D69D8477DE4) return 0 ;;
+    esac
+    [ "${3:-}" = quiet ] || log "SD partition $2 has GPT type $dt_guid, not a data partition; leaving it untouched"
+    return 1
+}
+
+# Pick the SD recordings partition: the largest exFAT/FAT volume after rootfs,
+# preferring one labelled EQUIP1. Windows may have renumbered, relabelled or
+# reformatted it, so neither the number nor the label is trusted on its own.
+select_sd_data_part() {
+    sel_disk="$1"
+    sel_best=""
+    sel_rank=-1
+    sel_size=0
+    for sel_p in $(disk_parts "$sel_disk"); do
+        [ "$sel_p" != "$SEL_ROOTDEV" ] || continue
+        sel_start="$(part_start "$sel_p")"
+        is_number "$sel_start" || continue
+        [ "$sel_start" -gt "$ROOT_END" ] || continue
+        sel_type="$(part_fstype "$sel_p")"
+        sel_label="$(blkid_field LABEL "$sel_p")"
+        case "$sel_type" in
+            exfat|vfat|fat|fat16|fat32|msdos) sel_r=1 ;;
+            '')
+                # BusyBox blkid can omit TYPE for exFAT but still print a
+                # LABEL/UUID; mount -t exfat fails safely if it is not exFAT.
+                if [ -n "$(blkid_field UUID "$sel_p")$sel_label" ]; then sel_r=0; else continue; fi ;;
+            *)
+                log "SD partition $sel_p is $sel_type; Equip-1 records to exFAT, leaving it untouched"
+                continue ;;
+        esac
+        data_type_allowed "$sel_disk" "$sel_p" || continue
+        [ "$sel_label" = "$DATA_LABEL" ] && sel_r=$((sel_r + 2))
+        sel_s="$(part_size "$sel_p")"
+        is_number "$sel_s" || sel_s=0
+        if [ "$sel_r" -gt "$sel_rank" ] || { [ "$sel_r" -eq "$sel_rank" ] && [ "$sel_s" -gt "$sel_size" ]; }; then
+            sel_best="$sel_p"
+            sel_rank="$sel_r"
+            sel_size="$sel_s"
+        fi
+    done
+    [ -n "$sel_best" ] || return 1
+    echo "$sel_best"
+}
+
+partitions_after_rootfs() {
+    for pa_p in $(disk_parts "$1"); do
+        pa_s="$(part_start "$pa_p")"
+        is_number "$pa_s" && [ "$pa_s" -gt "$ROOT_END" ] && echo "$pa_p"
+    done
+}
+
+# format_data_part PART REASON: mkfs.exfat with the pending-marker protocol.
+format_data_part() {
+    fd_part="$1"
+    fd_reason="$2"
+    if ! command -v mkfs.exfat >/dev/null 2>&1; then
+        log "cannot format $fd_part: mkfs.exfat is not installed"
+        return 1
+    fi
+    mkdir -p "$STATE_DIR" 2>/dev/null || true
+    echo "start=$(part_start "$fd_part") size=$(part_size "$fd_part") reason=$fd_reason" >"$FORMAT_PENDING" 2>/dev/null || true
+    sync
+    log "formatting SD recordings partition $fd_part as exFAT label $DATA_LABEL ($fd_reason)"
+    if run_logged "$MKFS_TIMEOUT" mkfs mkfs.exfat -n "$DATA_LABEL" "$fd_part"; then
+        rm -f "$FORMAT_PENDING"
+        sync
+        return 0
+    fi
+    log "format of $fd_part did not finish; it will be retried on the next boot"
+    return 1
+}
+
+pending_format_matches() {
+    [ -r "$FORMAT_PENDING" ] || return 1
+    [ "$(sed -n 's/^start=\([0-9]*\).*/\1/p' "$FORMAT_PENDING" | head -1)" = "$(part_start "$1")" ]
+}
+
+
+# Grow PART (the last partition, starting after rootfs) to the end of the card.
+grow_data_part() {
+    gr_disk="$1"
+    gr_part="$2"
+    gr_num="$(partition_number "$gr_part")"
+    gr_start="$(part_start "$gr_part")"
+    gr_old="$(part_size "$gr_part")"
+    is_number "$gr_num" && is_number "$gr_start" || return 1
+
+    if [ "$(partition_table_type "$gr_disk")" = "gpt" ]; then
+        command -v sgdisk >/dev/null 2>&1 || { log "cannot grow $gr_part: sgdisk is not installed"; return 1; }
+        repair_gpt_backup_header "$gr_disk" force || return 1
+        gr_guid="$(partition_guid "$gr_disk" "$gr_num")"
+        set -- -a 1 -d "$gr_num" -n "$gr_num:$gr_start:0" -t "$gr_num:$GPT_BASIC_DATA_CODE" -c "$gr_num:recordings"
+        [ -n "$gr_guid" ] && set -- "$@" -u "$gr_num:$gr_guid"
+        log "growing $gr_part to the end of the card (start ${gr_start}s, was ${gr_old}s)"
+        run_logged "$TOOL_TIMEOUT" sgdisk-grow sgdisk "$@" "$gr_disk" || return 1
+    else
+        command -v parted >/dev/null 2>&1 || { log "cannot grow $gr_part: parted is not installed"; return 1; }
+        gr_end=$(( $(disk_sectors "$gr_disk") - 1 ))
+        log "growing $gr_part to the end of the card (start ${gr_start}s, end ${gr_end}s, was ${gr_old}s)"
+        run_logged "$TOOL_TIMEOUT" parted-grow parted -s "$gr_disk" unit s resizepart "$gr_num" "${gr_end}s" || return 1
+    fi
+
+    reread_partitions "$gr_disk"
+    gr_new="$(part_size "$gr_part")"
+    if [ "$(part_start "$gr_part")" != "$gr_start" ]; then
+        log "partition $gr_part moved after resize (start now $(part_start "$gr_part")s); not formatting"
+        return 1
+    fi
+    if ! is_number "$gr_new" || [ "$gr_new" -le "$gr_old" ]; then
+        log "kernel still sees $gr_part with ${gr_new:-?} sectors after resize; formatting next boot"
+        return 1
+    fi
+    log "grew $gr_part from ${gr_old}s to ${gr_new}s"
+    return 0
+}
+
+# Create a missing recordings partition in the free space after rootfs.
+provision_sd_data_part() {
+    disk="$1"
+    if ! command -v mkfs.exfat >/dev/null 2>&1; then
+        log "cannot provision SD data partition: mkfs.exfat is not installed"
+        return 1
+    fi
+    if ! repair_gpt_backup_header "$disk" force; then
+        log "cannot provision SD data partition on $disk: GPT backup-header repair failed"
+        return 1
+    fi
+    table="$(partition_table_type "$disk")"
+
+    pv_end=$((ROOT_END + 1))
+    for pv_p in $(disk_parts "$disk"); do
+        pv_e=$(( $(part_start "$pv_p" || echo 0) + $(part_size "$pv_p" || echo 0) ))
+        [ "$pv_e" -gt "$pv_end" ] && pv_end="$pv_e"
+    done
+    # 1 MiB alignment, like Windows, macOS and parted.
+    start=$(( (pv_end + 2047) / 2048 * 2048 ))
+    total="$(disk_sectors "$disk")"
+    is_number "$total" || { log "cannot read card size of $disk"; return 1; }
+    if [ "$table" = "gpt" ]; then last=$((total - 34)); else last=$((total - 1)); fi
+    size=$((last - start + 1))
+    if [ "$size" -lt "$MIN_FREE_SECTORS" ]; then
+        log "cannot provision SD data partition on $disk: free region after rootfs is only ${size}s"
+        return 1
+    fi
+
+    used=" "
+    for pv_p in $(disk_parts "$disk"); do used="$used$(partition_number "$pv_p") "; done
+    data_num=1
+    while case "$used" in *" $data_num "*) true ;; *) false ;; esac; do data_num=$((data_num + 1)); done
+
+    log "creating SD recordings partition $data_num on $disk from sector ${start}s to ${last}s"
+    if [ "$table" = "gpt" ]; then
+        command -v sgdisk >/dev/null 2>&1 || { log "cannot provision: sgdisk is not installed"; return 1; }
+        run_logged "$TOOL_TIMEOUT" sgdisk-new sgdisk -a 2048 -n "$data_num:$start:$last" -t "$data_num:$GPT_BASIC_DATA_CODE" -c "$data_num:recordings" "$disk" || return 1
+    else
+        command -v parted >/dev/null 2>&1 || { log "cannot provision: parted is not installed"; return 1; }
+        # msdos needs a partition type, not a name; "ntfs" makes parted write id
+        # 0x07, the MBR id for exFAT.
+        run_logged "$TOOL_TIMEOUT" parted-new parted -s "$disk" unit s mkpart primary ntfs "${start}s" "${last}s" || return 1
+    fi
+
+    reread_partitions "$disk"
+    part=""
+    tries=0
+    while [ "$tries" -lt 10 ]; do
+        for pv_p in $(disk_parts "$disk"); do
+            [ "$(part_start "$pv_p")" = "$start" ] && part="$pv_p"
+        done
+        [ -n "$part" ] && is_blockdev "$part" && break
+        reread_partitions "$disk"
+        tries=$((tries + 1))
+    done
+    [ -n "$part" ] && is_blockdev "$part" || { log "created partition but it did not appear"; return 1; }
+    safe_data_target "$part" "$disk" "$SEL_ROOTDEV" || return 1
+    format_data_part "$part" "new partition"
+}
+
+# Make PART a usable exFAT EQUIP1 volume without losing user files.
+# Returns 1 if PART must not be mounted this boot (a format did not finish).
+prepare_sd_data_part() {
+    disk="$1"
+    part="$2"
+    type="$(part_fstype "$part")"
+    label="$(blkid_field LABEL "$part")"
+    fstype="$(data_fstype "$part")"
+    free="$(free_after_part "$part" "$disk")"
+    log "SD recordings partition $part: type=${type:-unknown} label='$label' free_after=${free}s"
+
+    safe_data_target "$part" "$disk" "$SEL_ROOTDEV" || return 0
+
+    empty=""
+    if pending_format_matches "$part"; then
+        if probe_volume "$part" "$fstype" && [ -n "$PROBE_FILES" ]; then
+            log "stale format marker for $part, but it holds files ($PROBE_FILES); keeping them"
+            rm -f "$FORMAT_PENDING"
+        else
+            log "an earlier format of $part did not finish; formatting again"
+            [ "$free" -ge "$MIN_FREE_SECTORS" ] && grow_data_part "$disk" "$part"
+            format_data_part "$part" "resume interrupted format"
+            return $?
+        fi
+    fi
+
+    if [ "$fstype" = "vfat" ] || [ "$free" -ge "$MIN_FREE_SECTORS" ]; then
+        if probe_volume "$part" "$fstype"; then
+            if [ -z "$PROBE_FILES" ]; then
+                empty=1
+            else
+                log "$part holds user files ($PROBE_FILES); not resizing or formatting it"
+            fi
+        else
+            log "could not inspect $part; not resizing or formatting it"
+        fi
+    fi
+
+    if [ -n "$empty" ]; then
+        if [ "$free" -ge "$MIN_FREE_SECTORS" ]; then
+            if ! grow_data_part "$disk" "$part"; then
+                log "could not grow $part; keeping it as it is for this boot"
+                [ "$fstype" = "vfat" ] && return 0
+            fi
+            format_data_part "$part" "empty volume, grown to the card"
+            return $?
+        fi
+        if [ "$fstype" = "vfat" ]; then
+            format_data_part "$part" "empty FAT volume converted to exFAT"
+            return $?
+        fi
+    fi
+
+    if [ "$fstype" = "vfat" ]; then
+        log "warning: $part is FAT with files; using it, but files over 4 GiB cannot be recorded. Copy the files off and reflash or reformat as exFAT."
+        return 0
+    fi
+
+    if [ "$type" = "exfat" ] && [ "$label" != "$DATA_LABEL" ]; then
+        other=""
+        for lp in $(partitions_after_rootfs "$disk"); do
+            [ "$lp" != "$part" ] && [ "$(blkid_field LABEL "$lp")" = "$DATA_LABEL" ] &&
+                data_type_allowed "$disk" "$lp" quiet && other="$lp"
+        done
+        if [ -n "$other" ]; then
+            log "not relabelling $part: $other is already labelled $DATA_LABEL"
+        elif command -v exfatlabel >/dev/null 2>&1; then
+            log "relabelling exFAT partition $part from '$label' to $DATA_LABEL (files are kept)"
+            run_logged "$TOOL_TIMEOUT" exfatlabel exfatlabel "$part" "$DATA_LABEL" || true
+        elif command -v tune.exfat >/dev/null 2>&1; then
+            log "relabelling exFAT partition $part from '$label' to $DATA_LABEL (files are kept)"
+            run_logged "$TOOL_TIMEOUT" tune.exfat tune.exfat -L "$DATA_LABEL" "$part" || true
+        else
+            log "exFAT partition $part is labelled '$label'; no exfatlabel to rename it"
+        fi
+    fi
+    return 0
+}
+
+SEL_ROOTDEV=""
+SEL_TABLE=""
+
+# Find, repair or create the SD recordings partition. Prints nothing; sets SD_PART.
+SD_PART=""
+sd_storage() {
+    SD_PART=""
+    SEL_ROOTDEV="$(root_part_from_rootfs)"
+    if [ -z "$SEL_ROOTDEV" ] || ! is_blockdev "$SEL_ROOTDEV"; then
+        log "rootfs partition not found by filesystem label; no SD recordings storage"
+        return 1
+    fi
+    disk="$(partition_disk "$SEL_ROOTDEV")"
+    ROOT_START="$(part_start "$SEL_ROOTDEV")"
+    root_size="$(part_size "$SEL_ROOTDEV")"
+    if ! is_number "$ROOT_START" || ! is_number "$root_size"; then
+        log "cannot read rootfs position from sysfs; no SD recordings storage"
+        return 1
+    fi
+    ROOT_END=$((ROOT_START + root_size - 1))
+    SEL_TABLE="$(partition_table_type "$disk")"
+    log_card_layout "$disk"
+
+    # Windows rewrites a GPT whose backup is not at the end of the card.
+    repair_gpt_backup_header "$disk" || true
+
+    part=""
+    if [ -r "$FORMAT_PENDING" ]; then
+        # A format was interrupted: that partition holds no usable volume (and
+        # blkid may not recognise it any more), so pick it by position.
+        for pp in $(partitions_after_rootfs "$disk"); do
+            pending_format_matches "$pp" && data_type_allowed "$disk" "$pp" && part="$pp"
+        done
+        if [ -z "$part" ]; then
+            log "dropping stale format marker: no partition at the recorded position"
+            rm -f "$FORMAT_PENDING"
+        fi
+    fi
+    [ -n "$part" ] || part="$(select_sd_data_part "$disk" || true)"
+    if [ -z "$part" ]; then
+        if [ -n "$(partitions_after_rootfs "$disk")" ]; then
+            legacy="$(sd_data_part_from_rootfs_disk 2>/dev/null || true)"
+            if [ -n "$legacy" ] && is_blockdev "$legacy" && [ -z "$(part_fstype "$legacy")" ]; then
+                log "no exFAT/FAT volume identified after rootfs; trying legacy SD partition $legacy"
+                SD_PART="$legacy"
+                return 0
+            fi
+            log "partitions after rootfs hold no exFAT/FAT volume; not creating or formatting anything (reflash the card, or format the partition as exFAT)"
+            return 1
+        fi
+        log "no SD fallback partition after rootfs; SD fallback partition is missing; attempting first-boot provisioning"
+        provision_sd_data_part "$disk" || return 1
+        part="$(select_sd_data_part "$disk" || true)"
+        [ -n "$part" ] || return 1
+    elif ! prepare_sd_data_part "$disk" "$part"; then
+        log "not mounting $part this boot"
+        return 1
+    fi
+    SD_PART="$part"
+    return 0
+}
+
 usb_block_parts() {
     root_disk="$(root_disk_from_rootfs 2>/dev/null || true)"
-    for disk_path in /sys/block/sd*; do
+    for disk_path in "$SYSFS"/block/sd*; do
         [ -e "$disk_path" ] || continue
         disk="/dev/$(basename "$disk_path")"
         if [ -n "$root_disk" ] && [ "$disk" = "$root_disk" ]; then
@@ -271,11 +850,11 @@ usb_block_parts() {
         for part_path in "$disk_path"/$(basename "$disk_path")[0-9]*; do
             [ -e "$part_path" ] || continue
             part="/dev/$(basename "$part_path")"
-            [ -b "$part" ] || continue
+            is_blockdev "$part" || continue
             echo "$part"
             found_part=1
         done
-        if [ "$found_part" -eq 0 ] && [ -b "$disk" ]; then
+        if [ "$found_part" -eq 0 ] && is_blockdev "$disk"; then
             echo "$disk"
         fi
     done
@@ -309,7 +888,7 @@ external_data_part() {
     blkid_usb_count=0
 
     for part in $(blkid_parts); do
-        [ -b "$part" ] || continue
+        is_blockdev "$part" || continue
         disk="$(partition_disk "$part")"
         if [ -n "$root_disk" ] && [ "$disk" = "$root_disk" ]; then
             continue
@@ -402,27 +981,26 @@ mount_data_part() {
     part="$1"
     source="$2"
 
-    [ -n "$part" ] && [ -b "$part" ] || return 1
+    [ -n "$part" ] && is_blockdev "$part" || return 1
     mkdir -p "$DATA_MNT"
 
     if mounted_at_data; then
         log "$DATA_MNT is already mounted; leaving existing mount in place"
         return 0
     fi
+    if [ -e "$LATE_FLAG" ]; then
+        log "boot already continued without $DATA_MNT; not mounting $part now (it is used from the next boot)"
+        return 1
+    fi
 
-    log "mounting $source data partition $part at $DATA_MNT"
-    MOUNT_ERR="/run/S15data.mount.err"
-    : >"$MOUNT_ERR" 2>/dev/null || true
-    mount -t exfat -o "$MOUNT_OPTS" "$part" "$DATA_MNT" 2>"$MOUNT_ERR" &
-    MOUNT_PID=$!
-    (
-        sleep "$MOUNT_TIMEOUT"
-        kill "$MOUNT_PID" 2>/dev/null || true
-        log "exfat mount timeout after ${MOUNT_TIMEOUT}s for $part"
-    ) &
-    TIMER_PID=$!
-    wait "$MOUNT_PID" 2>/dev/null || true
-    kill "$TIMER_PID" 2>/dev/null || true
+    fstype="$(data_fstype "$part")"
+    log "mounting $source data partition $part ($fstype) at $DATA_MNT"
+    MOUNT_ERR="$RUN_DIR/S15data.mount.err"
+    if run_timeout "$MOUNT_TIMEOUT" "$MOUNT_ERR" mount -t "$fstype" -o "$MOUNT_OPTS" "$part" "$DATA_MNT"; then
+        :
+    elif [ $? -eq 124 ]; then
+        log "$fstype mount timeout after ${MOUNT_TIMEOUT}s for $part"
+    fi
 
     if mounted_at_data; then
         label="$(blkid_field LABEL "$part")"
@@ -435,9 +1013,7 @@ mount_data_part() {
     fi
 
     if [ -s "$MOUNT_ERR" ]; then
-        while IFS= read -r line; do
-            log "mount error for $part: $line"
-        done <"$MOUNT_ERR"
+        log_lines "mount error for $part" "$MOUNT_ERR"
     else
         log "mount error for $part: no stderr from mount"
     fi
@@ -448,45 +1024,58 @@ mount_data_part() {
     return 1
 }
 
+s15_main() {
+    USB_PART="$(wait_for_external_data_part || true)"
+    if [ -n "$USB_PART" ]; then
+        mount_data_part "$USB_PART" "USB" || true
+    fi
+
+    rm -f "$SD_DATA_PART_FILE"
+    if sd_storage && [ -n "$SD_PART" ]; then
+        echo "$SD_PART" >"$SD_DATA_PART_FILE" 2>/dev/null || true
+        if ! mounted_at_data; then
+            if [ -n "$USB_PART" ]; then
+                log "USB data partition $USB_PART was not mounted; falling back to SD $SD_PART"
+            else
+                log "no USB data partition found; falling back to SD $SD_PART"
+            fi
+            mount_data_part "$SD_PART" "SD fallback" || true
+        fi
+    fi
+
+    if ! mounted_at_data; then
+        log "no data partition mounted; using rootfs-backed $DATA_MNT"
+    fi
+}
+
 case "$1" in
     start)
+        mkdir -p "$DATA_MNT" "$RUN_DIR" 2>/dev/null || true
+        rm -f "$LATE_FLAG"
         log "start"
-        mkdir -p "$DATA_MNT"
+        started="$(now_s)"
 
-        USB_PART="$(wait_for_external_data_part || true)"
-        if [ -n "$USB_PART" ]; then
-            mount_data_part "$USB_PART" "USB" || true
-        fi
-
-        if ! mounted_at_data; then
-            SD_PART="$(sd_data_part_from_rootfs_disk 2>/dev/null || true)"
-            if [ -n "$SD_PART" ] && [ -b "$SD_PART" ]; then
-                if [ -n "$USB_PART" ]; then
-                    log "USB data partition $USB_PART was not mounted; falling back to SD $SD_PART"
-                else
-                    log "no USB data partition found; falling back to SD $SD_PART"
-                fi
-                mount_data_part "$SD_PART" "SD fallback" || true
-            else
-                if [ -n "$USB_PART" ]; then
-                    log "USB data partition $USB_PART was not mounted and SD fallback partition is missing; attempting first-boot provisioning"
-                else
-                    log "no USB data partition found and SD fallback partition is missing; attempting first-boot provisioning"
-                fi
-                if provision_sd_data_part; then
-                    SD_PART="$(sd_data_part_from_rootfs_disk 2>/dev/null || true)"
-                    mount_data_part "$SD_PART" "SD fallback" || true
-                fi
-                if ! mounted_at_data; then
-                    log "SD fallback provisioning did not mount; using rootfs-backed $DATA_MNT"
-                fi
+        # The work runs in a child so a hung card can never stall the init
+        # chain: after BOOT_DEADLINE seconds boot continues without /data.
+        s15_main &
+        main_pid=$!
+        deadline=$(( started + BOOT_DEADLINE ))
+        while kill -0 "$main_pid" 2>/dev/null; do
+            if [ "$(now_s)" -ge "$deadline" ]; then
+                touch "$LATE_FLAG" 2>/dev/null || true
+                log "storage setup still running after ${BOOT_DEADLINE}s; continuing boot with rootfs-backed $DATA_MNT"
+                break
             fi
-        fi
+            nap
+        done
+        [ -e "$LATE_FLAG" ] || wait "$main_pid" 2>/dev/null || true
+        log "done after $(( $(now_s) - started ))s"
 
-        mkdir -p "$DATA_MNT/captures"
+        mkdir -p "$DATA_MNT/captures" 2>/dev/null || true
         # Export any existing boot crumb log to the user-visible data partition.
-        /usr/sbin/equip1-export-logs once >/dev/null 2>&1 || true
-        sync
+        run_timeout 10 /dev/null /usr/sbin/equip1-export-logs once || true
+        run_timeout 10 /dev/null sync || true
+        exit 0
         ;;
     stop)
         umount "$DATA_MNT" 2>/dev/null || true
