@@ -3,11 +3,11 @@
 kernel=Image
 disable_overscan=1
 
-# Firehat on Raspberry Pi 5 uses the external PCIe FFC path. The OLED-settle
-# logs still showed that host at link-down, so this diagnostic image forces Gen
-# 1 to maximize signal margin while users validate cable/orientation/power.
+# Firehat on Raspberry Pi 5 uses the external PCIe FFC path. Its VT6315 is
+# PCIe 1.1 (Gen 1 only), so no pciex1_gen setting is needed. Its 3.3 V
+# regulator is switched by the FFC's PCIE_PWR_EN, which the Pi firmware only
+# raises for a board it detects; see docs/buildroot/pi5-firehat-pcie.md.
 dtparam=pciex1
-dtparam=pciex1_gen=1
 
 # PiSugar 3 Plus uses I2C on header pins 3/5 (GPIO2/GPIO3), with devices at
 # 0x57 and 0x68. Keep the standard i2c_arm dtparam as a firmware-compatible

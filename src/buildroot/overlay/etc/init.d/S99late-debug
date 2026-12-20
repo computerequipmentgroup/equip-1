@@ -163,8 +163,23 @@ run_capture() {
     section "device nodes"
     ls -l /dev/fw* /dev/i2c* /dev/gpiochip* /dev/spidev* /dev/input* >>"$LOG" 2>&1 || true
 
+    # The entries are symlinks, so list them directly (find would skip them).
+    # A VIA VT6315 FireWire card shows as vendor 0x1106 device 0x3403.
     section "pci devices"
-    find /sys/bus/pci/devices -maxdepth 2 -type f \( -name vendor -o -name device -o -name class \) -print -exec cat {} \; >>"$LOG" 2>&1 || true
+    for D in /sys/bus/pci/devices/*; do
+        [ -e "$D" ] || continue
+        echo "${D##*/} $(cat "$D/vendor" "$D/device" "$D/class" 2>/dev/null | tr '\n' ' ')" >>"$LOG"
+    done
+    section "pcie and firewire kernel messages"
+    dmesg 2>/dev/null | grep -iE 'pcie|firewire|ohci' >>"$LOG" 2>&1 || true
+
+    # Pi 5: raspberrypi-hwmon raises in0_lcrit_alarm on undervoltage.
+    section "power"
+    modprobe raspberrypi-hwmon 2>/dev/null || true
+    for H in /sys/class/hwmon/hwmon*; do
+        [ -e "$H" ] || continue
+        echo "$(cat "$H/name" 2>/dev/null) in0_lcrit_alarm=$(cat "$H/in0_lcrit_alarm" 2>/dev/null || echo n/a)" >>"$LOG"
+    done
 
     section "usb devices"
     find /sys/bus/usb/devices -maxdepth 2 -type f \( -name idVendor -o -name idProduct -o -name product -o -name manufacturer \) -print -exec cat {} \; >>"$LOG" 2>&1 || true

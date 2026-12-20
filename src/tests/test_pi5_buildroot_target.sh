@@ -45,7 +45,7 @@ grep -q "name '\*.ko.xz'" "$build_script" || fail "build must scan for .ko.xz mo
 # and verify the generated Pi boot config before publishing an image. Pi 5 header
 # I2C is on the RP1 DesignWare controller, not only the older BCM controller.
 grep -q '^dtparam=pciex1$' src/buildroot/configs/config_5_pisugar.txt || fail "Pi boot config must enable external PCIe"
-grep -q '^dtparam=pciex1_gen=1$' src/buildroot/configs/config_5_pisugar.txt || fail "Pi test image must force external PCIe Gen 1 for signal-margin diagnosis"
+! grep -q '^dtparam=pciex1_gen=' src/buildroot/configs/config_5_pisugar.txt || fail "VT6315 is Gen 1 only; pciex1_gen does nothing and must not suggest a fix"
 grep -q '^dtparam=i2c_arm=on$' src/buildroot/configs/config_5_pisugar.txt || fail "Pi boot config must enable header I2C"
 grep -q '^dtoverlay=i2c1-pi5' src/buildroot/configs/config_5_pisugar.txt || fail "Pi boot config should pin Pi 5 I2C1 overlay"
 grep -q '^CONFIG_I2C_DESIGNWARE_PLATFORM=y$' src/buildroot/configs/linux-pi5.config || fail "Pi kernel must enable RP1 DesignWare I2C"

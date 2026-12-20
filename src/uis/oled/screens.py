@@ -197,6 +197,8 @@ class RecordingScreen(Screen):
             _center(draw, width, CONTENT_Y + 30, "offline", font_medium)
         elif mode == "no_camera":
             _center(draw, width, CONTENT_Y, "NO CAM", font_big)
+            if (state.get("camera") or {}).get("firewire_card") is False:
+                _center(draw, width, CONTENT_Y + 30, "no FireWire card", font_medium)
         elif mode == "storage_full":
             _center(draw, width, CONTENT_Y, "FULL", font_big)
             _center(draw, width, CONTENT_Y + 30, "storage", font_medium)

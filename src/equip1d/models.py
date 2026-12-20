@@ -46,6 +46,8 @@ class CameraState:
     # extension a recording started now would get (without the dot).
     dif_profile: str | None = None
     capture_extension: str | None = None
+    # False when the FireWire card itself is missing (no /dev/fw*).
+    firewire_card: bool = True
 
 
 @dataclass
