@@ -101,6 +101,9 @@ class DvSource:
         # OS thread, but generous buffering still absorbs any drain hiccup so the
         # FireWire capture never underruns.
         self._buffers = os.environ.get("EQUIP1_DV_BUFFERS", "50")
+        # dvgrab -debug all: one-time probe results (CIP DBS/FN/FDF, channel,
+        # raw iso receive mode, DIF alignment) land in dvsource-debug.log.
+        self._dvgrab_debug = os.environ.get("EQUIP1_DVGRAB_DEBUG", "0").strip().lower() in {"1", "true", "yes", "on"}
         # Target kernel pipe size between dvgrab and our reader (bytes). Non-root
         # is capped at /proc/sys/fs/pipe-max-size, so we degrade gracefully.
         self._pipe_size = int(os.environ.get("EQUIP1_DV_PIPE_BYTES", str(1024 * 1024)))
@@ -252,12 +255,7 @@ class DvSource:
         self._read_fd = read_fd
         try:
             proc = await asyncio.create_subprocess_exec(
-                self.dvgrab_bin,
-                "-buffers",
-                self._buffers,
-                "-format",
-                "raw",
-                "-",
+                *self._dvgrab_command(),
                 stdout=write_fd,
                 stderr=asyncio.subprocess.PIPE,
                 start_new_session=True,
@@ -275,6 +273,12 @@ class DvSource:
         thread.start()
         if proc.stderr is not None:
             self._stderr_task = asyncio.create_task(self._drain_stderr(proc.stderr))
+
+    def _dvgrab_command(self) -> list[str]:
+        command = [self.dvgrab_bin, "-buffers", self._buffers]
+        if self._dvgrab_debug:
+            command += ["-debug", "all"]
+        return command + ["-format", "raw", "-"]
 
     def _set_pipe_size(self, fd: int, size: int | None = None) -> None:
         setter = getattr(fcntl, "F_SETPIPE_SZ", None)

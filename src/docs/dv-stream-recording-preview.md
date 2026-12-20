@@ -64,6 +64,7 @@ Some camcorders emit DV DIF blocks that are playable but rejected by parts of `f
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `EQUIP1_DV_BUFFERS` | `50` | `dvgrab -buffers` ring size |
+| `EQUIP1_DVGRAB_DEBUG` | `0` | `1` adds `-debug all` to the dvgrab command (probe and receive-mode diagnostics in the debug log) |
 | `EQUIP1_DV_PIPE_BYTES` | `1048576` | Target kernel pipe size between `dvgrab` and reader; raised to at least 4 MiB once DVCPRO HD is detected |
 | `EQUIP1_DV_FORMAT_PROBE_BYTES` | `4096` | Minimum accumulated bytes before an unrecognized stream may default to DV; the default only happens after about 1.16 MB (two DVCPRO HD frames) without a DIF frame start or TS packet run |
 | `EQUIP1_DV_RECORD_QUEUE` | `2048` | Recording writer queue length |

@@ -116,6 +116,7 @@ Use these sparingly:
 
 - `EQUIP1_DV_BUFFERS`, `EQUIP1_DV_PIPE_BYTES`, `EQUIP1_DV_RECORD_QUEUE`, `EQUIP1_DV_PREVIEW_QUEUE` for shared DV/HDV source buffering. DVCPRO HD raises the pipe to at least 4 MiB on its own.
 - `EQUIP1_DVGRAB_BIN`, `EQUIP1_DVCONT_BIN`, `EQUIP1_FFMPEG_BIN` to run alternate binaries.
+- `EQUIP1_DVGRAB_DEBUG=1` runs dvgrab with `-debug all`, so its one-time probe and receive-mode lines (CIP DBS/FN/FDF, channel, DVCPRO raw receive, DIF alignment) land in `/var/log/equip1/dvsource-debug.log`.
 - `EQUIP1_WEB_DIR` to serve a different static dashboard directory.
 - `EQUIP1_OLED_MOCK=1` to run OLED code without hardware.
 - `EQUIP1_PERF_THRESHOLD_MS` to adjust performance log threshold.

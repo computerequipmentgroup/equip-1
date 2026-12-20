@@ -584,4 +584,15 @@ for profile in (dif.DV25_525, dif.DVCPRO50_625, dif.DVCPROHD_1080I60, dif.DVCPRO
     assert [level for level, message in warnings if "frame-aligned" in message] == ["warning"], (profile.name, warnings)
 PY
 
+PYTHONPATH=src python3 - <<'PY' || fail "the dvgrab command line must stay as before"
+import os
+from equip1d.dvsource import DvSource
+
+os.environ.pop("EQUIP1_DVGRAB_DEBUG", None)
+assert DvSource()._dvgrab_command() == ["dvgrab", "-buffers", "50", "-format", "raw", "-"]
+os.environ["EQUIP1_DVGRAB_DEBUG"] = "1"
+assert DvSource("/usr/bin/dvgrab")._dvgrab_command() == [
+    "/usr/bin/dvgrab", "-buffers", "50", "-debug", "all", "-format", "raw", "-"]
+PY
+
 echo "ok - DVCPRO HD detection, normalizer, mux, scanners and storage"
