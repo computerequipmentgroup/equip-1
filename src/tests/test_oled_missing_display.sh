@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# A missing OLED must not block the buttons and buzzer (they start after it).
+set -euo pipefail
+root="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"
+cd "$root/src"
+python3 - . <<'PY'
+# The OLED init must not raise when the panel is missing.
+import sys, types
+sys.path.insert(0, sys.argv[1])
+calls = []
+def sh1106(serial):
+    calls.append(1)
+    raise OSError(6, "No such device or address")
+class _Font:
+    def getbbox(self, *a, **k): return (0, 0, 7, 16)
+    def getlength(self, *a, **k): return 7
+_font = lambda *a, **k: _Font()
+for name, attrs in {"PIL": {}, "PIL.ImageFont": {"truetype": _font, "load": _font, "load_default": _font},
+                    "PIL.Image": {"new": lambda *a, **k: None},
+                    "luma": {}, "luma.core": {}, "luma.core.interface": {},
+                    "luma.core.interface.serial": {"i2c": lambda **kw: None},
+                    "luma.oled": {}, "luma.oled.device": {"sh1106": sh1106}}.items():
+    if name.startswith("PIL") and name in sys.modules: continue
+    mod = types.ModuleType(name); mod.__dict__.update(attrs); sys.modules[name] = mod
+sys.modules["PIL"].ImageFont = sys.modules["PIL.ImageFont"]
+sys.modules["PIL"].Image = sys.modules["PIL.Image"]
+from uis.oled.config import get_board_config
+from uis.oled.display import make_display
+d = make_display(get_board_config("rock2f"))
+assert d.device is None and calls == [1]
+d.render(lambda *a: None, {})   # inside backoff: no retry, no raise
+d.clear()
+assert calls == [1]
+print("ok - missing OLED does not block the UI")
+PY

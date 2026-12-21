@@ -135,7 +135,18 @@ class OledDisplay:
         self._next_i2c_attempt_at = 0.0
         self._recover_base_delay = float(os.environ.get("EQUIP1_OLED_RECOVER_BASE_DELAY", "1.0"))
         self._recover_max_delay = float(os.environ.get("EQUIP1_OLED_RECOVER_MAX_DELAY", "15.0"))
-        self._open()
+        try:
+            self._open()
+        except Exception as exc:
+            # Never block the buttons and buzzer on a missing OLED: render()
+            # keeps retrying with backoff while the rest of the UI runs.
+            self.device = None
+            delay = self._schedule_recovery_backoff()
+            log(
+                f"OLED init failed on i2c-{board.i2c_port} address 0x{board.oled_address:02x}: {exc}; "
+                f"running without display, retrying in {delay:g}s",
+                level="warning",
+            )
 
     def _open(self) -> None:
         from luma.core.interface.serial import i2c
@@ -235,28 +246,7 @@ def make_display(board: BoardConfig):
         return ConsoleDisplay()
 
     settle_delay = float(os.environ.get("EQUIP1_OLED_SETTLE_DELAY", "0"))
-    attempts = int(os.environ.get("EQUIP1_OLED_INIT_ATTEMPTS", "120"))
-    delay = float(os.environ.get("EQUIP1_OLED_INIT_DELAY", "1"))
     if settle_delay > 0:
         log(f"Waiting {settle_delay:g}s before OLED init")
         time.sleep(settle_delay)
-
-    last_error: OSError | None = None
-    for attempt in range(1, attempts + 1):
-        try:
-            display = OledDisplay(board)
-            if attempt > 1:
-                log(f"OLED init succeeded on attempt {attempt}/{attempts}")
-            return display
-        except OSError as exc:
-            last_error = exc
-            log(
-                f"OLED init failed on i2c-{board.i2c_port} address 0x{board.oled_address:02x} "
-                f"(attempt {attempt}/{attempts}): {exc}",
-                level="warning",
-            )
-            if attempt < attempts:
-                time.sleep(delay)
-
-    assert last_error is not None
-    raise last_error
+    return OledDisplay(board)

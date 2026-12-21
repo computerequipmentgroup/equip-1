@@ -67,6 +67,8 @@ def _scenario_states() -> dict[str, dict[str, Any]]:
         "filename": "2026-07-03_120000.dv",
         "started_at": "2026-07-03T12:00:00+00:00",
         "elapsed_seconds": 83,
+        "frames": 83 * 25,
+        "timecode_fps": 25,
         "pid": 1234,
     }
     low_storage = _base_state("idle")
@@ -177,9 +179,9 @@ class DesignerSession:
         state = copy.deepcopy(self.custom_state if self.custom_state is not None else SCENARIOS[self.scenario_name])
         if state.get("mode") == "recording":
             recording = state.setdefault("recording", {})
-            recording["elapsed_seconds"] = int(recording.get("elapsed_seconds") or 0) + int(
-                time.monotonic() - self.scenario_started_at
-            )
+            running = time.monotonic() - self.scenario_started_at
+            recording["elapsed_seconds"] = int(recording.get("elapsed_seconds") or 0) + int(running)
+            recording["frames"] = int(recording.get("frames") or 0) + int(running * 25)
         return state
 
     def set_scenario(self, name: str) -> None:

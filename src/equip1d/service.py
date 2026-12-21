@@ -16,7 +16,7 @@ from .camera import FireWireCameraDetector
 from .camera_trigger import CameraRecTrigger
 from .deck import DeckCommand, DeckControlError, DvcontDeckController
 from .dvmetadata import stamp_file_from_dv_recording_date
-from .dvsource import DvSource, STREAM_FORMAT_DVCPROHD, STREAM_FORMAT_HDV, STREAM_FORMAT_UNKNOWN
+from .dvsource import DvSource, STREAM_FORMAT_DVCPROHD, STREAM_FORMAT_HDV, STREAM_FORMAT_UNKNOWN, format_timecode
 from .events import EventBus
 from .logging import debug_enabled, log
 from .models import (
@@ -1663,6 +1663,9 @@ class Equip1Daemon:
                 filesystem_type=snapshot.filesystem_type,
             )
         recording_active = self.recorder.state.active
+        rec_stats = self.dv.recording_stats() if recording_active else {}
+        rec_frames = int(rec_stats.get("frames_written") or 0)
+        rec_fps = int(rec_stats.get("timecode_fps") or 25)
         storage_available = transient_mode != "mounting" and not usb_transfer_active
         recording_starred = bool(
             storage_available and recording_active and self.recorder.state.filename
@@ -1712,6 +1715,9 @@ class Equip1Daemon:
                 filename=self.recorder.state.filename,
                 started_at=self.recorder.state.started_at_iso,
                 elapsed_seconds=self.recorder.elapsed_seconds(),
+                timecode=format_timecode(rec_frames, rec_fps),
+                frames=rec_frames,
+                timecode_fps=rec_fps,
                 pid=self.recorder.state.pid,
                 format=self.dv.stream_format if recording_active else "unknown",
                 starred=recording_starred,

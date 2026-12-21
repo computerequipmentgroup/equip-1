@@ -24,6 +24,8 @@ from .screens import BootScreen, GameScreen, NetworkScreen, RecordingScreen, Set
 
 
 GAME_SCREEN_HOLD_SECONDS = 4.0
+# How far the OLED counts the recording timecode on past the last daemon state.
+TIMECODE_LEAD_SECONDS = 1.5
 
 
 class OledApp:
@@ -77,7 +79,8 @@ class OledApp:
         self._pending_command: str | None = None
         self._state_fetch_thread: threading.Thread | None = None
         self._stop_recording_requested_at: float | None = None
-        self._recording_elapsed_base_seconds = 0
+        self._recording_frames_base = 0
+        self._recording_fps = 25
         self._recording_elapsed_base_at: float | None = None
         self._last_network_mode: str | None = None
         self._last_network_ip: str | None = None
@@ -124,13 +127,14 @@ class OledApp:
             self.current_screen_idx = 0
             recording = state.get("recording") or {}
             try:
-                self._recording_elapsed_base_seconds = int(recording.get("elapsed_seconds") or 0)
+                self._recording_frames_base = int(recording.get("frames") or 0)
+                self._recording_fps = max(1, int(recording.get("timecode_fps") or 25))
             except (TypeError, ValueError):
-                self._recording_elapsed_base_seconds = 0
+                self._recording_frames_base = 0
             self._recording_elapsed_base_at = time.monotonic()
         else:
             self._stop_recording_requested_at = None
-            self._recording_elapsed_base_seconds = 0
+            self._recording_frames_base = 0
             self._recording_elapsed_base_at = None
         if (
             previous_network_mode is not None
@@ -487,19 +491,21 @@ class OledApp:
         recording = state.get("recording")
         if not isinstance(recording, dict):
             return state
-        estimated_elapsed = self._recording_elapsed_base_seconds + int(
-            time.monotonic() - self._recording_elapsed_base_at
-        )
+        # Count on from the frames the daemon last reported, but never more
+        # than TIMECODE_LEAD_SECONDS ahead: when no frames arrive the timecode
+        # stops instead of running on.
+        ahead = min(time.monotonic() - self._recording_elapsed_base_at, TIMECODE_LEAD_SECONDS)
+        estimated_frames = self._recording_frames_base + int(ahead * self._recording_fps)
         try:
-            state_elapsed = int(recording.get("elapsed_seconds") or 0)
+            state_frames = int(recording.get("frames") or 0)
         except (TypeError, ValueError):
-            state_elapsed = 0
-        estimated_elapsed = max(state_elapsed, estimated_elapsed)
-        if estimated_elapsed == state_elapsed:
+            state_frames = 0
+        estimated_frames = max(state_frames, estimated_frames)
+        if estimated_frames == state_frames:
             return state
         render_state = dict(state)
         render_recording = dict(recording)
-        render_recording["elapsed_seconds"] = estimated_elapsed
+        render_recording["frames"] = estimated_frames
         render_state["recording"] = render_recording
         return render_state
 

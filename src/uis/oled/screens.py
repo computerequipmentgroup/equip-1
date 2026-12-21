@@ -5,7 +5,7 @@ import random
 import time
 from typing import Any
 
-from .formatting import bytes_gb, hhmmss, percent
+from .formatting import bytes_gb, hhmmss, percent, recording_timecode
 from .leds import Rgb
 
 
@@ -162,10 +162,12 @@ class RecordingScreen(Screen):
             if recording.get("starred"):
                 _draw_star(draw, dot_x + dot_size + 5, rec_bbox[1] + ((rec_bbox[3] - rec_bbox[1]) - STAR_SIZE) // 2)
             draw_minutes_status()
-            time_text = hhmmss(recording.get("elapsed_seconds"))
+            time_text = recording_timecode(recording.get("frames"), recording.get("timecode_fps"))
+            # From an hour on: the big font's face at its native 16 px.
+            time_font = font_big if len(time_text) <= 8 else getattr(font_big, "base_font", font_medium)
             blink_time = bool(context.get("stop_recording_pending")) and int(time.monotonic() * 4) % 2 == 0
             if blink_time:
-                time_bbox = draw.textbbox((0, 0), time_text, font=font_big)
+                time_bbox = draw.textbbox((0, 0), time_text, font=time_font)
                 time_width = time_bbox[2] - time_bbox[0]
                 time_height = time_bbox[3] - time_bbox[1]
                 time_x = (width - time_width) // 2
@@ -180,9 +182,9 @@ class RecordingScreen(Screen):
                     ),
                     fill=255,
                 )
-                draw.text((time_x, CONTENT_Y), time_text, font=font_big, fill=0)
+                draw.text((time_x, CONTENT_Y), time_text, font=time_font, fill=0)
             else:
-                _center(draw, width, CONTENT_Y, time_text, font_big)
+                _center(draw, width, CONTENT_Y, time_text, time_font)
             return
 
         draw.text((0, HEADER_Y), "RECORD", font=font_medium, fill=255)

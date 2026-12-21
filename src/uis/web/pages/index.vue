@@ -374,23 +374,39 @@ const toggleCard = (name: string) => {
   saveClosedCards();
 };
 
+// Recording timecode from the frames the daemon reports. Between state
+// updates it counts on from the last report, at most TIMECODE_LEAD_MS, so it
+// stops when no frames arrive instead of running on like a clock.
+const TIMECODE_LEAD_MS = 1500;
+const timecodeNow = ref(0);
+const timecodeBase = ref({ frames: 0, at: 0 });
+const timecodeTimer = ref<ReturnType<typeof setInterval> | null>(null);
+watch(
+  () => [recording.value.active, recording.value.frames],
+  () => {
+    timecodeBase.value = { frames: Number(recording.value.frames || 0), at: Date.now() };
+  },
+  { immediate: true },
+);
+const pad2 = (value: number) => Math.floor(value).toString().padStart(2, "0");
 const elapsedParts = computed(() => {
-  const total = Number(recording.value.elapsed_seconds || 0);
+  const fps = Math.max(1, Number(recording.value.timecode_fps || 25));
+  let frames = Number(recording.value.frames || 0);
+  if (recording.value.active && timecodeNow.value) {
+    const ahead = Math.min(TIMECODE_LEAD_MS, Math.max(0, timecodeNow.value - timecodeBase.value.at));
+    frames = Math.max(frames, timecodeBase.value.frames + Math.floor((ahead / 1000) * fps));
+  }
+  const total = Math.floor(frames / fps);
   return {
-    hh: Math.floor(total / 3600)
-      .toString()
-      .padStart(2, "0"),
-    mm: Math.floor((total % 3600) / 60)
-      .toString()
-      .padStart(2, "0"),
-    ss: Math.floor(total % 60)
-      .toString()
-      .padStart(2, "0"),
+    hh: pad2(total / 3600),
+    mm: pad2((total % 3600) / 60),
+    ss: pad2(total % 60),
+    ff: pad2(frames % fps),
   };
 });
 const elapsed = computed(
   () =>
-    `${elapsedParts.value.hh}:${elapsedParts.value.mm}:${elapsedParts.value.ss}`,
+    `${elapsedParts.value.hh}:${elapsedParts.value.mm}:${elapsedParts.value.ss}:${elapsedParts.value.ff}`,
 );
 const freeGb = computed(() =>
   ((storage.value.free_bytes || 0) / 1024 / 1024 / 1024).toFixed(1),
@@ -1013,6 +1029,7 @@ onBeforeUnmount(() => {
   if (namingDirty.value || namingTouched.value) saveCaptureNaming();
   else if (namingSaveTimer.value) clearTimeout(namingSaveTimer.value);
   if (systemInterval.value) clearInterval(systemInterval.value);
+  if (timecodeTimer.value) clearInterval(timecodeTimer.value);
   if (import.meta.client) window.removeEventListener("scroll", updateRecDockVisibility);
 });
 
@@ -1024,6 +1041,7 @@ onMounted(async () => {
     if (!updateNeedsWifi.value) loadUpdateStatus(true, true);
   }, 2000);
   systemInterval.value = setInterval(loadSystem, 3000);
+  timecodeTimer.value = setInterval(() => (timecodeNow.value = Date.now()), 40);
   previewDimensionInterval.value = setInterval(() => updatePreviewAspectRatio(), 250);
   if (import.meta.client) {
     updateRecDockVisibility();
@@ -1066,7 +1084,8 @@ onMounted(async () => {
       >
         <span>{{ elapsedParts.hh }}</span
         ><b>:</b><span>{{ elapsedParts.mm }}</span
-        ><b>:</b><span>{{ elapsedParts.ss }}</span>
+        ><b>:</b><span>{{ elapsedParts.ss }}</span
+        ><b>:</b><span>{{ elapsedParts.ff }}</span>
       </div>
     </article>
 

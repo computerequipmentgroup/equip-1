@@ -63,6 +63,80 @@ def mpeg2_frame_rate_code(data: bytes) -> int | None:
     return None
 
 
+TS_PACKET_BYTES = 188
+MPEG2_EXTENSION_START = b"\x00\x00\x01\xb5"
+# Timecode frame base per MPEG-2 frame_rate_code (non-drop frame counting).
+MPEG2_TIMECODE_FPS = {1: 24, 2: 24, 3: 25, 4: 30, 5: 30, 6: 50, 7: 60, 8: 60}
+
+
+class HdvFrameCounter:
+    """Counts the video frames written in an HDV transport stream.
+
+    Every MPEG-2 picture carries a picture coding extension; its
+    picture_structure says frame (3) or field (1/2), so field-coded streams
+    count two pictures per frame. Only the video PID's payload is scanned, and
+    the last bytes are kept so a start code split across packets still counts.
+    """
+
+    def __init__(self) -> None:
+        self.frame_pictures = 0
+        self.field_pictures = 0
+        self._pending = b""
+        self._video_pid: int | None = None
+        self._tail = b""
+
+    @property
+    def frames(self) -> int:
+        return self.frame_pictures + self.field_pictures // 2
+
+    def feed(self, data) -> None:
+        data = self._pending + bytes(data)
+        size = TS_PACKET_BYTES
+        payloads = []
+        i = 0
+        while i + size <= len(data):
+            next_sync = i + size
+            if data[i] != 0x47 or (next_sync < len(data) and data[next_sync] != 0x47):
+                # Not on a packet start (a recording can begin mid-packet).
+                i = data.find(b"\x47", i + 1)
+                if i < 0:
+                    i = len(data)
+                continue
+            pid = ((data[i + 1] & 0x1F) << 8) | data[i + 2]
+            adaptation = (data[i + 3] >> 4) & 3
+            start = i + 4 + (1 + data[i + 4] if adaptation == 3 else 0)
+            if adaptation & 1 and start < next_sync:
+                if self._video_pid is None and data[i + 1] & 0x40:
+                    pes = data[start : start + 4]
+                    if pes[:3] == b"\x00\x00\x01" and len(pes) == 4 and 0xE0 <= pes[3] <= 0xEF:
+                        self._video_pid = pid
+                if pid == self._video_pid:
+                    payloads.append(data[start:next_sync])
+            i = next_sync
+        self._pending = data[i:]
+        if not payloads:
+            return
+        buf = self._tail + b"".join(payloads)
+        pos = buf.find(MPEG2_EXTENSION_START)
+        while 0 <= pos <= len(buf) - 7:
+            if buf[pos + 4] >> 4 == 8:  # picture coding extension
+                if buf[pos + 6] & 3 == 3:
+                    self.frame_pictures += 1
+                else:
+                    self.field_pictures += 1
+            pos = buf.find(MPEG2_EXTENSION_START, pos + 4)
+        # Shorter than one complete extension, so nothing in it was counted.
+        self._tail = buf[-6:]
+
+
+def format_timecode(frames: int, fps: int) -> str:
+    """HH:MM:SS:FF from a frame count (non-drop frame)."""
+
+    fps = max(1, int(fps))
+    seconds, ff = divmod(max(0, int(frames)), fps)
+    return f"{seconds // 3600:02d}:{seconds // 60 % 60:02d}:{seconds % 60:02d}:{ff:02d}"
+
+
 def _write_all(handle, data) -> None:
     # Unbuffered files may accept only part of a large write.
     view = memoryview(data)
@@ -192,6 +266,7 @@ class DvSource:
         self._rec_started_at: float | None = None
         self._rec_bytes_queued = 0
         self._rec_bytes_written = 0
+        self._rec_hdv_frames: HdvFrameCounter | None = None
         self._rec_bytes_on_disk = 0
         self._rec_last_chunk_at: float | None = None
         self._rec_last_write_at: float | None = None
@@ -214,6 +289,7 @@ class DvSource:
         # classification with bytes.find only.
         self._dv_dsf_50: bool | None = None
         self._hdv_fifty_hz: bool | None = None
+        self._hdv_rate_code: int | None = None
         self._hdv_rate_probe_left = 0
         self._dif_profile: dif.DifProfile | None = None
         self._format_probe = bytearray()
@@ -501,6 +577,7 @@ class DvSource:
             self._format_probe.clear()
             self._dv_dsf_50 = None
             self._hdv_fifty_hz = None
+            self._hdv_rate_code = None
             self._hdv_rate_probe_left = 0
             if self._stream_format in DIF_STREAM_FORMATS and len(chunk) > 3:
                 self._dv_dsf_50 = bool(chunk[3] & 0x80)
@@ -550,6 +627,7 @@ class DvSource:
         if code is None:
             self._hdv_rate_probe_left -= len(chunk)
             return
+        self._hdv_rate_code = code
         self._hdv_fifty_hz = code in MPEG2_FRAME_RATE_CODES_50HZ
         self._hdv_rate_probe_left = 0
 
@@ -737,6 +815,7 @@ class DvSource:
             self._rec_started_at = now
             self._rec_bytes_queued = 0
             self._rec_bytes_written = 0
+            self._rec_hdv_frames = HdvFrameCounter() if self._stream_format == STREAM_FORMAT_HDV else None
             self._rec_bytes_on_disk = 0
             self._rec_last_chunk_at = None
             self._rec_last_write_at = None
@@ -811,12 +890,37 @@ class DvSource:
         command.append(str(path))
         return command
 
+    @property
+    def timecode_fps(self) -> int:
+        """Frame base of the recording timecode: the DIF or MPEG-2 frame rate."""
+
+        if self._stream_format == STREAM_FORMAT_HDV:
+            return MPEG2_TIMECODE_FPS.get(self._hdv_rate_code or 0, 25 if self._hdv_fifty_hz is not False else 30)
+        return 30 if self.stream_is_50hz is False else 25
+
+    def _frames_written_unlocked(self) -> int:
+        # Frames that reached the file (pre-roll included), not wall-clock time:
+        # a camera that sends nothing leaves the count at zero.
+        counter = self._rec_hdv_frames
+        if counter is not None:
+            return counter.frames
+        if self._stream_format not in DIF_STREAM_FORMATS:
+            return 0
+        profile = self._dif_profile
+        if profile is not None:
+            frame_bytes = profile.frame_bytes
+        else:
+            frame_bytes = dif.DV25_625.frame_bytes if self._dv_dsf_50 is not False else dif.DV25_525.frame_bytes
+        return self._rec_bytes_written // frame_bytes
+
     def recording_stats(self) -> dict[str, float | int | None]:
         with self._rec_stats_lock:
             return {
                 "started_at_monotonic": self._rec_started_at,
                 "bytes_queued": self._rec_bytes_queued,
                 "bytes_written": self._rec_bytes_written,
+                "frames_written": self._frames_written_unlocked(),
+                "timecode_fps": self.timecode_fps,
                 "bytes_on_disk": self._rec_bytes_on_disk,
                 "last_chunk_at_monotonic": self._rec_last_chunk_at,
                 "last_write_at_monotonic": self._rec_last_write_at,
@@ -930,6 +1034,9 @@ class DvSource:
             try:
                 for piece in pieces:
                     _write_all(handle, piece)
+                    counter = self._rec_hdv_frames
+                    if counter is not None:
+                        counter.feed(piece)
                     with self._rec_stats_lock:
                         self._rec_bytes_written += len(piece)
                         self._rec_last_write_at = time.monotonic()

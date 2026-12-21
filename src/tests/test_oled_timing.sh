@@ -23,16 +23,24 @@ from uis.oled.app import OledApp
 app = object.__new__(OledApp)
 app.state = {
     "mode": "recording",
-    "recording": {"active": True, "elapsed_seconds": 10},
+    "recording": {"active": True, "frames": 250, "timecode_fps": 25},
 }
-app._recording_elapsed_base_seconds = 10
-app._recording_elapsed_base_at = time.monotonic() - 2.2
+app._recording_frames_base = 250
+app._recording_fps = 25
+app._recording_elapsed_base_at = time.monotonic() - 0.5
 
 render_state = app._state_for_render({"mode": "offline"})
-if render_state["recording"]["elapsed_seconds"] != 12:
-    raise SystemExit(f"expected locally estimated elapsed=12, got {render_state['recording']['elapsed_seconds']}")
-if app.state["recording"]["elapsed_seconds"] != 10:
-    raise SystemExit("render-time elapsed estimation must not mutate cached API state")
+frames = render_state["recording"]["frames"]
+if not 260 <= frames <= 264:
+    raise SystemExit(f"expected ~0.5 s of frames counted on from 250, got {frames}")
+if app.state["recording"]["frames"] != 250:
+    raise SystemExit("render-time frame estimation must not mutate cached API state")
+
+# No new frames from the daemon: the count stops after the lead time.
+app._recording_elapsed_base_at = time.monotonic() - 30
+frames = app._state_for_render({"mode": "offline"})["recording"]["frames"]
+if frames != 250 + int(1.5 * 25):
+    raise SystemExit(f"timecode must stop {1.5}s after the last frames, got {frames}")
 
 app.state = {"mode": "idle", "recording": {"elapsed_seconds": 10}}
 if app._state_for_render({"mode": "offline"}) is not app.state:

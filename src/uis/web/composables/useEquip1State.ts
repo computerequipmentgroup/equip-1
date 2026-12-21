@@ -238,6 +238,8 @@ const tickMockState = (state: Equip1State | null) => {
   const elapsed = Math.max(0, Math.floor((Date.now() - Date.parse(state.recording.started_at)) / 1000))
   const baseUsed = Number(state.storage.base_used_bytes || state.storage.used_bytes || 0)
   state.recording.elapsed_seconds = elapsed
+  state.recording.timecode_fps = 25
+  state.recording.frames = Math.floor(((Date.now() - Date.parse(state.recording.started_at)) / 1000) * 25)
   state.storage.used_bytes = baseUsed + elapsed * dvBytesPerSecond
   state.storage.free_bytes = Math.max(0, Number(state.storage.total_bytes || 0) - state.storage.used_bytes)
   state.storage.recording_minutes_available = Math.floor(state.storage.free_bytes / (216 * 1024 * 1024))

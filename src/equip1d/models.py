@@ -54,6 +54,11 @@ class RecordingState:
     filename: str | None = None
     started_at: str | None = None
     elapsed_seconds: int = 0
+    # Timecode of the frames written so far (HH:MM:SS:FF, pre-roll included):
+    # counted from the stream, so it stands still when no frames arrive.
+    timecode: str = "00:00:00:00"
+    frames: int = 0
+    timecode_fps: int = 25
     pid: int | None = None
     format: str = "unknown"
     # Star of the clip being recorded, and of the clip recorded last (shown
