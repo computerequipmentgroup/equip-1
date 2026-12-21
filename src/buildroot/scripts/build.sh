@@ -173,7 +173,8 @@ if [ -n "$GIT_ROOT" ]; then
     GIT_TAG="$(git -C "$GIT_ROOT" describe --tags --exact-match HEAD 2>/dev/null || true)"
     GIT_VERSION_TAG="${EQUIP1_VERSION_TAG:-${GIT_TAG:-$(git -C "$GIT_ROOT" describe --tags --match 'v[0-9]*' --abbrev=0 2>/dev/null || echo v0.1.0)}}"
     GIT_BRANCH="$(git -C "$GIT_ROOT" rev-parse --abbrev-ref HEAD 2>/dev/null || echo unknown)"
-    GIT_DIRTY="$(git -C "$GIT_ROOT" diff --quiet --ignore-submodules HEAD -- 2>/dev/null && echo false || echo true)"
+    # version.json is this stamp itself, so it never counts as a change.
+    GIT_DIRTY="$(git -C "$GIT_ROOT" diff --quiet --ignore-submodules HEAD -- . ":(exclude)$OVERLAY_DIR/opt/equip1/version.json" 2>/dev/null && echo false || echo true)"
     cat > "$OVERLAY_DIR/opt/equip1/version.json" <<EOF
 {
   "version": "${GIT_VERSION_TAG}",
@@ -331,20 +332,33 @@ fi
 
 # Install Python dependencies into overlay
 if [ -f ~/overlay/opt/equip1/requirements.txt ]; then
-    REQUIREMENTS_HASH="$(hash_file ~/overlay/opt/equip1/requirements.txt)"
+    # Wheels must match the target (aarch64, Buildroot's Python), not the
+    # build host: an x86_64 host would otherwise ship x86_64 extensions.
+    TARGET_PY="$(sed -n 's/^PYTHON3_VERSION_MAJOR = //p' ~/buildroot/package/python3/python3.mk)"
+    TARGET_SO_TAG="cpython-${TARGET_PY/./}-aarch64-linux-gnu"
+    REQUIREMENTS_HASH="$(hash_file ~/overlay/opt/equip1/requirements.txt)-$TARGET_SO_TAG"
     REQUIREMENTS_STAMP=~/overlay/opt/equip1/.requirements.sha256
     if [ "$FORCE_PYTHON_DEPS" = "1" ] \
         || [ ! -d ~/overlay/opt/equip1/lib ] \
         || [ ! -f "$REQUIREMENTS_STAMP" ] \
         || [ "$(cat "$REQUIREMENTS_STAMP" 2>/dev/null)" != "$REQUIREMENTS_HASH" ]; then
+        rm -rf ~/overlay/opt/equip1/lib
         python3 -m venv /tmp/equip1-venv
-        /tmp/equip1-venv/bin/pip install --upgrade \
+        /tmp/equip1-venv/bin/pip install \
             --target ~/overlay/opt/equip1/lib \
+            --platform manylinux_2_17_aarch64 --platform manylinux_2_28_aarch64 \
+            --python-version "$TARGET_PY" --implementation cp --only-binary=:all: \
             -r ~/overlay/opt/equip1/requirements.txt
         echo "$REQUIREMENTS_HASH" > "$REQUIREMENTS_STAMP"
         echo "==> Python deps installed."
     else
         echo "==> Python deps unchanged; reusing cached overlay libs."
+    fi
+    wrong_so="$(find ~/overlay/opt/equip1/lib -name '*.so' ! -name "*.$TARGET_SO_TAG.so" ! -name '*.abi3.so')"
+    if [ -n "$wrong_so" ]; then
+        echo "ERROR: Python extensions not built for $TARGET_SO_TAG:" >&2
+        echo "$wrong_so" >&2
+        exit 1
     fi
 fi
 
@@ -561,8 +575,36 @@ for builddir in output/build/linux-* output/build/uboot-*; do
     fi
 done
 
+# The overlay copy only adds files, so drop libs left from earlier builds.
+rm -rf output/target/opt/equip1/lib
+
 echo "==> Building..."
 make -j"$BUILD_JOBS"
+
+# Smoke test: import every bundled library with the image's own Python under
+# qemu, so an image whose app cannot start never leaves the build.
+if [ -d output/target/opt/equip1/lib ]; then
+    echo "==> Smoke test: importing app libraries with the target Python..."
+    PYTHONHOME="$PWD/output/target/usr" \
+        output/host/bin/qemu-aarch64 -L "$PWD/output/target" \
+        output/target/usr/bin/python3 -c '
+import importlib, pkgutil, sys
+lib = sys.argv[1]
+sys.path.insert(0, lib)
+names = [m.name for m in pkgutil.iter_modules([lib]) if not m.name.startswith("_")]
+names += ["luma.oled.device", "pydantic_core._pydantic_core"]
+bad = []
+for name in names:
+    try:
+        importlib.import_module(name)
+    except Exception as e:
+        bad.append(f"{name}: {e!r}")
+if bad:
+    print("ERROR: smoke test failed:", *bad, sep="\n  ")
+    sys.exit(1)
+print(f"ok - {len(names)} libraries import with the target Python")
+' "$PWD/output/target/opt/equip1/lib"
+fi
 
 if grep -q '^BR2_PACKAGE_GPTFDISK_SGDISK=y$' .config \
     && [ ! -x output/target/usr/sbin/sgdisk ]; then

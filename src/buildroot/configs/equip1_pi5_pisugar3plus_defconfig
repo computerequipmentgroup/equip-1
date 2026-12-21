@@ -123,3 +123,7 @@ BR2_PACKAGE_HOST_KMOD_XZ=y
 
 # Patches for Buildroot packages (applied after Buildroot's own), e.g. dropbear.
 BR2_GLOBAL_PATCH_DIR="$(BR2_EXTERNAL_EQUIP1_PATH)/patches"
+
+# qemu-aarch64 for the build-time smoke test (build.sh)
+BR2_PACKAGE_HOST_QEMU=y
+BR2_PACKAGE_HOST_QEMU_LINUX_USER_MODE=y

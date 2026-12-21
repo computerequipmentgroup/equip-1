@@ -5,14 +5,24 @@
 - A microSD card, 8 GB or larger (32 GB or more for recording).
 - The Equip-1 image for your hardware from the
   [releases page](https://github.com/computerequipmentgroup/equip-1/releases):
-  `equip-1-<version>-rock2f.img.xz` for Equip-1 (ROCK 2F).
+  `equip-1-<version>-rock2f.img.xz` for Equip-1 (ROCK 2F),
+  `equip-1-<version>-pi5-pisugar3plus.img.xz` for Raspberry Pi 5 + PiSugar 3 Plus.
 - One of these flashing tools:
-  - [Raspberry Pi Imager](https://www.raspberrypi.com/software/): *Choose OS* →
-    *Use custom* → the `.img.xz` file. Leave verification on.
-  - [balenaEtcher](https://etcher.balena.io/): *Flash from file* → the
-    `.img.xz` file. Leave *Validate write on success* on (Settings).
+  - [Raspberry Pi Imager](https://www.raspberrypi.com/software/) 2.x
+    (recommended): device *No filtering*, *Choose OS* → *Use custom* → the
+    `.img.xz` file. If it offers OS customisation, choose **No**. Leave
+    verification on.
+  - [balenaEtcher](https://etcher.balena.io/): *Flash from file* (not *Flash
+    from URL*) → the `.img.xz` file. Leave *Validate write on success* on
+    (Settings). If Etcher reports a validation error (seen on macOS 15 and
+    Windows 11 with compressed images), flash again with Raspberry Pi Imager.
 
-Flash the `.img.xz` as it is; you do not need to unpack it.
+Flash the `.img.xz` as it is; you do not need to unpack it. Rufus, USBImager
+and GNOME Disks also take it directly. Win32 Disk Imager and `dd` need it
+unpacked first (7-Zip, or `xz -dk`). Phones and tablets are not supported.
+
+Check the download against `SHA256SUMS`. Use a genuine card and make sure the
+SD adapter's lock switch is off.
 
 ## Steps
 
