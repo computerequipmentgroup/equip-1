@@ -60,7 +60,8 @@ case "$1" in
             exit 0
         fi
         cd "$APPDIR" || exit 1
-        /usr/bin/python3 -m equip1d.main >>"$LOGFILE" 2>&1 &
+        # faulthandler: a native crash (segfault) still leaves a traceback here.
+        /usr/bin/python3 -X faulthandler -m equip1d.main >>"$LOGFILE" 2>&1 &
         echo $! > "$PIDFILE"
         ;;
     stop)

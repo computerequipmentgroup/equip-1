@@ -49,6 +49,14 @@ case "$1" in
         mkdir -p "$LOG_DIR" 2>/dev/null || true
         echo "$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null || echo unknown-time) S20boot-debug start reached" >> "$LOG_DIR/boot-crumb.log" 2>/dev/null || true
 
+        # A kernel panic reboots after 10 s instead of hanging, and ramoops
+        # keeps its log across that reboot: copy it where the exporter finds it.
+        echo 10 > /proc/sys/kernel/panic 2>/dev/null || true
+        mount -t pstore pstore /sys/fs/pstore 2>/dev/null || true
+        for f in /sys/fs/pstore/*; do
+            [ -f "$f" ] && cp "$f" "$LOG_DIR/pstore-$(basename "$f").log" 2>/dev/null
+        done
+
         debug_enabled || exit 0
         [ -e "$STAMP" ] && exit 0
         touch "$STAMP" 2>/dev/null || true
