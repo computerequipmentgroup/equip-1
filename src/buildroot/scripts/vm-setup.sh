@@ -124,8 +124,12 @@ if [ -d "$HOME/buildroot" ] && ! git -C "$HOME/buildroot" log --oneline -1 &>/de
     echo "  Buildroot checkout is broken, removing..."
     rm -rf "$HOME/buildroot"
 fi
+# Pinned: must match BUILDROOT_COMMIT in build.sh (2025.02.x, the commit
+# v0.3.0-beta.3 was built with).
+BUILDROOT_COMMIT=62c0f91d2c824eb9397e0b2bb71df3665f403076
 if [ ! -d "$HOME/buildroot" ]; then
     git clone --branch 2025.02.x https://gitlab.com/buildroot.org/buildroot.git "$HOME/buildroot"
+    git -C "$HOME/buildroot" checkout -q "$BUILDROOT_COMMIT"
 else
     echo "Buildroot already cloned."
 fi

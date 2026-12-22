@@ -379,6 +379,14 @@ chmod +x ~/buildroot/post-build.sh
 
 cd ~/buildroot
 
+# Pinned Buildroot; vm-setup.sh checks out the same commit.
+BUILDROOT_COMMIT=62c0f91d2c824eb9397e0b2bb71df3665f403076
+if [ "$(git rev-parse HEAD 2>/dev/null)" != "$BUILDROOT_COMMIT" ]; then
+    echo "ERROR: ~/buildroot is at $(git rev-parse --short HEAD 2>/dev/null || echo unknown), expected ${BUILDROOT_COMMIT:0:12}." >&2
+    echo "       Fix: git -C ~/buildroot fetch origin 2025.02.x && git -C ~/buildroot checkout $BUILDROOT_COMMIT" >&2
+    exit 1
+fi
+
 BOARD_STAMP="output/.equip1-target-board"
 if [ -d output ]; then
     if [ ! -f "$BOARD_STAMP" ]; then
