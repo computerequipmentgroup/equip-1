@@ -135,6 +135,7 @@ class OledDisplay:
         self._next_i2c_attempt_at = 0.0
         self._recover_base_delay = float(os.environ.get("EQUIP1_OLED_RECOVER_BASE_DELAY", "1.0"))
         self._recover_max_delay = float(os.environ.get("EQUIP1_OLED_RECOVER_MAX_DELAY", "15.0"))
+        self._reset_gpio = None
         try:
             self._open()
         except Exception as exc:
@@ -148,10 +149,29 @@ class OledDisplay:
                 level="warning",
             )
 
+    def _reset_panel(self) -> None:
+        # Nothing else drives RES# (the Firehat has no pull-up on it), and the
+        # controller needs a low pulse after power-up before it answers on I2C.
+        # The line stays open so it is held high for the life of the process.
+        if self.board.oled_reset is None:
+            return
+        try:
+            if self._reset_gpio is None:
+                from periphery import GPIO
+
+                self._reset_gpio = GPIO(self.board.gpiochip, self.board.oled_reset, "out")
+            self._reset_gpio.write(False)
+            time.sleep(0.01)
+            self._reset_gpio.write(True)
+            time.sleep(0.01)
+        except Exception as exc:
+            log(f"OLED reset line {self.board.gpiochip}:{self.board.oled_reset} unavailable: {exc}", level="warning")
+
     def _open(self) -> None:
         from luma.core.interface.serial import i2c
         from luma.oled.device import sh1106
 
+        self._reset_panel()
         serial = i2c(port=self.board.i2c_port, address=self.board.oled_address)
         self.device = sh1106(serial)
         self.width = self.device.width

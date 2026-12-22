@@ -968,6 +968,12 @@ class Equip1Daemon:
                 # Adding or removing the config ROM unit resets the bus.
                 raise CommandError("Stop recording before changing camera REC trigger")
             self.camera_rec_trigger = next_enabled
+            if next_enabled != self.camera_trigger.running:
+                # Adding or removing the unit resets the bus: stop dvgrab
+                # first, as start_monitor() does; the monitor loop respawns it
+                # once start()/stop() return after that reset.
+                await self.preview.stop()
+                await self.dv.stop()
             if next_enabled and not self.camera_trigger.running:
                 await asyncio.to_thread(self.camera_trigger.start)
             elif not next_enabled and self.camera_trigger.running:

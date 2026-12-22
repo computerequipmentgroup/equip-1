@@ -8,6 +8,10 @@ python3 - . <<'PY'
 import sys, types
 sys.path.insert(0, sys.argv[1])
 calls = []
+resets = []
+class GPIO:
+    def __init__(self, chip, line, direction): resets.append((chip, line, direction))
+    def write(self, value): resets.append(value)
 def sh1106(serial):
     calls.append(1)
     raise OSError(6, "No such device or address")
@@ -19,7 +23,8 @@ for name, attrs in {"PIL": {}, "PIL.ImageFont": {"truetype": _font, "load": _fon
                     "PIL.Image": {"new": lambda *a, **k: None},
                     "luma": {}, "luma.core": {}, "luma.core.interface": {},
                     "luma.core.interface.serial": {"i2c": lambda **kw: None},
-                    "luma.oled": {}, "luma.oled.device": {"sh1106": sh1106}}.items():
+                    "luma.oled": {}, "luma.oled.device": {"sh1106": sh1106},
+                    "periphery": {"GPIO": GPIO}}.items():
     if name.startswith("PIL") and name in sys.modules: continue
     mod = types.ModuleType(name); mod.__dict__.update(attrs); sys.modules[name] = mod
 sys.modules["PIL"].ImageFont = sys.modules["PIL.ImageFont"]
@@ -28,8 +33,10 @@ from uis.oled.config import get_board_config
 from uis.oled.display import make_display
 d = make_display(get_board_config("rock2f"))
 assert d.device is None and calls == [1]
+# RES# (header pin 7) is pulsed low, then held high, before the panel init.
+assert resets == [("/dev/gpiochip4", 6, "out"), False, True], resets
 d.render(lambda *a: None, {})   # inside backoff: no retry, no raise
 d.clear()
 assert calls == [1]
-print("ok - missing OLED does not block the UI")
+print("ok - missing OLED does not block the UI; RES# pulsed on header pin 7")
 PY

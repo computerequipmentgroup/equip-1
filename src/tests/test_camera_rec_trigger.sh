@@ -611,6 +611,15 @@ with tempfile.TemporaryDirectory() as tmp:
 
     stub = StubTrigger()
     daemon.camera_trigger = stub
+    # The add/remove bus reset must never hit a running dvgrab.
+    order = []
+    async def dv_stop(): order.append("dv.stop")
+    async def preview_stop(): order.append("preview.stop")
+    daemon.dv.stop = dv_stop
+    daemon.preview.stop = preview_stop
+    _start, _stop = stub.start, stub.stop
+    stub.start = lambda: (order.append("trigger.start"), _start())[1]
+    stub.stop = lambda: (order.append("trigger.stop"), _stop())[1]
 
     async def main():
         state = await daemon.snapshot()
@@ -641,6 +650,11 @@ with tempfile.TemporaryDirectory() as tmp:
 
         state = await daemon.set_camera_rec_trigger(False)
         assert not stub.running and state["camera_trigger"]["enabled"] is False
+        assert order == ["preview.stop", "dv.stop", "trigger.start",
+                         "preview.stop", "dv.stop", "trigger.stop"], order
+        order.clear()
+        await daemon.set_camera_rec_trigger(False)   # no change: no bus reset, dvgrab keeps running
+        assert order == [], order
 
     asyncio.run(main())
 

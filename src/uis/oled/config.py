@@ -14,6 +14,8 @@ class BoardConfig:
     btn_select: int
     btn_down: int
     oled_address: int = 0x3C
+    # Panel RES#: Firehat /PER_RST on header pin 7, no pull-up on the board.
+    oled_reset: int | None = None
 
 
 BOARDS: dict[str, BoardConfig] = {
@@ -25,6 +27,7 @@ BOARDS: dict[str, BoardConfig] = {
         btn_up=15,
         btn_select=16,
         btn_down=22,
+        oled_reset=6,  # GPIO4_A6
     ),
     "rpi": BoardConfig(
         name="rpi",
@@ -34,6 +37,7 @@ BOARDS: dict[str, BoardConfig] = {
         btn_up=22,
         btn_select=27,
         btn_down=17,
+        oled_reset=4,  # BCM GPIO4
     ),
 }
 
