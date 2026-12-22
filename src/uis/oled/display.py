@@ -169,11 +169,13 @@ class OledDisplay:
 
     def _open(self) -> None:
         from luma.core.interface.serial import i2c
-        from luma.oled.device import sh1106
+        # The Firehat panel is an SSD1306 (128 columns): the SH1106 driver
+        # offsets 2 of its 132 columns and wraps the right edge to the left.
+        from luma.oled.device import ssd1306
 
         self._reset_panel()
         serial = i2c(port=self.board.i2c_port, address=self.board.oled_address)
-        self.device = sh1106(serial)
+        self.device = ssd1306(serial)
         self.width = self.device.width
         self.height = self.device.height
         self._failure_count = 0

@@ -12,7 +12,7 @@ resets = []
 class GPIO:
     def __init__(self, chip, line, direction): resets.append((chip, line, direction))
     def write(self, value): resets.append(value)
-def sh1106(serial):
+def ssd1306(serial):
     calls.append(1)
     raise OSError(6, "No such device or address")
 class _Font:
@@ -23,7 +23,7 @@ for name, attrs in {"PIL": {}, "PIL.ImageFont": {"truetype": _font, "load": _fon
                     "PIL.Image": {"new": lambda *a, **k: None},
                     "luma": {}, "luma.core": {}, "luma.core.interface": {},
                     "luma.core.interface.serial": {"i2c": lambda **kw: None},
-                    "luma.oled": {}, "luma.oled.device": {"sh1106": sh1106},
+                    "luma.oled": {}, "luma.oled.device": {"ssd1306": ssd1306},
                     "periphery": {"GPIO": GPIO}}.items():
     if name.startswith("PIL") and name in sys.modules: continue
     mod = types.ModuleType(name); mod.__dict__.update(attrs); sys.modules[name] = mod
