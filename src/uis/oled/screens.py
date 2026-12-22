@@ -187,10 +187,11 @@ class RecordingScreen(Screen):
                 _center(draw, width, CONTENT_Y, time_text, time_font)
             return
 
-        draw.text((0, HEADER_Y), "RECORD", font=font_medium, fill=255)
+        # Not recording: STBY, as on a Sony camcorder (REC while recording).
+        draw.text((0, HEADER_Y), "STBY", font=font_medium, fill=255)
         if recording.get("last_starred"):
             # The clip just recorded is starred.
-            title_bbox = draw.textbbox((0, HEADER_Y), "RECORD", font=font_medium)
+            title_bbox = draw.textbbox((0, HEADER_Y), "STBY", font=font_medium)
             _draw_star(draw, title_bbox[2] + 4, title_bbox[1] + ((title_bbox[3] - title_bbox[1]) - STAR_SIZE) // 2)
         draw_minutes_status()
 

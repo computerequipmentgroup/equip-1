@@ -84,7 +84,7 @@ class Buzzer:
         self,
         board: BoardConfig,
         beep_seconds: float = DEFAULT_BUZZER_BEEP_SECONDS,
-        active_low: bool = True,
+        active_low: bool = False,
     ):
         from periphery import GPIO
 
@@ -100,7 +100,8 @@ class Buzzer:
     def beep(self, duration: float | None = None, freq: int = 2048) -> None:
         """Make one loud, bounded button-click pulse.
 
-        The Firehat buzzer line is active-low, so the silent idle level is high.
+        The Firehat buzzer (Rev 4 and 5) sits between header pin 32 and GND,
+        so it sounds while the line is high and the silent idle level is low.
         Always return to that idle level after the click so the buzzer cannot
         keep sounding between button presses. ``freq`` is kept for compatibility
         with older callers.
