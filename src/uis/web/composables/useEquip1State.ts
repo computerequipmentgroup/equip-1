@@ -39,7 +39,7 @@ const isMockEnabled = () => {
 
 const mockThumbnail = (_label: string, _color = '') => 'mock-thumbnail'
 
-const defaultPrerecordSeconds = 10
+const defaultPrerecordSeconds = 0
 const maxPrerecordSeconds = 30
 const normalizePrerecordSeconds = (value: any) => {
   const seconds = Math.trunc(Number(value))

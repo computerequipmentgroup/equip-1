@@ -368,6 +368,7 @@ async def main():
     # REC starts one capture that begins with the pre-roll, STBY ends it.
     name, feed = CASES[0][:2]
     await plug(feed, first_unit=3)
+    await daemon.set_prerecord_seconds(10)  # off by default
     await daemon.set_follow_camera_tape(True)
     await until(lambda: daemon.tape_watcher.snapshot().status == "notify", "tape follow NOTIFY armed")
     await until(lambda: daemon.dv.prerecord_status()["buffered_seconds"] >= 1.5, "pre-record buffer to fill")

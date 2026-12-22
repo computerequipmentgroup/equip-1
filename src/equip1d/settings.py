@@ -28,7 +28,7 @@ FOLLOW_CAMERA_TAPE_DEBOUNCE_DEFAULT = 2
 FOLLOW_CAMERA_TAPE_NOTIFY_DEFAULT = True
 # Pre-record: seconds of stream kept in RAM and written ahead of REC; 0 = off.
 # See src/docs/prerecord.md for the default and the maximum.
-PRERECORD_SECONDS_DEFAULT = 10
+PRERECORD_SECONDS_DEFAULT = 0
 PRERECORD_SECONDS_MAX = 30
 
 

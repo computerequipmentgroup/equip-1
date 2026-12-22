@@ -481,7 +481,7 @@ class SettingsScreen(Screen):
     def __init__(self) -> None:
         self.controlling = False
         self.selected = 0
-        self.base_options = ["LEDs", "OLED flip", "FORMAT", "PRE-REC", "MP4 export", "MP4 deint", "STORAGE auto", "HDMI preview"]
+        self.base_options = ["LEDs", "OLED flip", "FORMAT", "PRE-REC", "MP4 export", "MP4 deint", "CAM REC", "TAPE follow", "STORAGE auto", "HDMI preview"]
 
     def _wifi_client_mode(self, state: dict[str, Any]) -> bool:
         network = state.get("network") or {}
@@ -530,6 +530,10 @@ class SettingsScreen(Screen):
                 "/settings/conversion",
                 {"mp4_deinterlace_enabled": not bool(conversion.get("mp4_deinterlace_enabled", False))},
             )
+        elif option == "CAM REC":
+            app.set_setting("/settings/camera-rec-trigger", {"enabled": not bool(settings.get("camera_rec_trigger", False))})
+        elif option == "TAPE follow":
+            app.set_setting("/settings/follow-camera-tape", {"enabled": not bool(settings.get("follow_camera_tape", False))})
         elif option == "STORAGE auto":
             app.set_setting("/settings/auto-storage-switch", {"enabled": not bool(settings.get("auto_storage_switch", True))})
         elif option == "HDMI preview":
@@ -586,9 +590,9 @@ class SettingsScreen(Screen):
 
     def _prerecord_seconds(self, settings: dict[str, Any]) -> int:
         try:
-            return int(settings.get("prerecord_seconds", 10))
+            return int(settings.get("prerecord_seconds", 0))
         except (TypeError, ValueError):
-            return 10
+            return 0
 
     def _next_prerecord_seconds(self, settings: dict[str, Any]) -> int:
         current = self._prerecord_seconds(settings)
@@ -629,6 +633,10 @@ class SettingsScreen(Screen):
             return f"MP4 export [{self._mp4_export_value(conversion)}]"
         if option == "MP4 deint":
             return f"MP4 deint [{self._on_off(conversion.get('mp4_deinterlace_enabled'), False)}]"
+        if option == "CAM REC":
+            return f"CAM REC [{self._on_off(settings.get('camera_rec_trigger'), False)}]"
+        if option == "TAPE follow":
+            return f"TAPE follow [{self._on_off(settings.get('follow_camera_tape'), False)}]"
         if option == "STORAGE auto":
             return f"STORAGE auto [{self._on_off(settings.get('auto_storage_switch'), True)}]"
         if option == "HDMI preview":

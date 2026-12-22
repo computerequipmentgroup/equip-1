@@ -388,6 +388,8 @@ assert open(path, "rb").read() == b"" and source._prerecord_last["bytes"] == 0
 os.environ["EQUIP1_SETTINGS_FILE"] = os.path.join(WORK, "clear.ini")
 os.environ["EQUIP1_DAEMON_DEBUG_LOG"] = os.path.join(WORK, "daemon.log")
 from equip1d.service import Equip1Daemon
+assert Equip1Daemon(capture_dir=tempfile.mkdtemp(dir=WORK)).prerecord_seconds == 0, "pre-record is off by default"
+Path(os.environ["EQUIP1_SETTINGS_FILE"]).write_text("[recording]\nprerecord_seconds = 10\n")
 daemon = Equip1Daemon(capture_dir=tempfile.mkdtemp(dir=WORK), dvgrab_bin=os.environ["FAKE_DVGRAB"])
 assert daemon.prerecord_seconds == 10 and daemon.dv._preroll is not None
 daemon.dv._preroll.append(b"d" * 1000, "dv")
@@ -413,9 +415,9 @@ from equip1d.settings import Equip1Settings, normalize_prerecord_seconds, PREREC
 from equip1d.service import Equip1Daemon
 from equip1d.storage import StorageManager
 
-assert PRERECORD_SECONDS_DEFAULT == 10 and PRERECORD_SECONDS_MAX == 30
+assert PRERECORD_SECONDS_DEFAULT == 0 and PRERECORD_SECONDS_MAX == 30
 assert normalize_prerecord_seconds("off") == 0 and normalize_prerecord_seconds("99") == 30
-assert normalize_prerecord_seconds("-4") == 0 and normalize_prerecord_seconds("junk") == 10
+assert normalize_prerecord_seconds("-4") == 0 and normalize_prerecord_seconds("junk") == 0
 
 daemon = Equip1Daemon(capture_dir=tempfile.mkdtemp(dir=WORK))
 state = asyncio.run(daemon.set_prerecord_seconds(0))
@@ -503,7 +505,7 @@ for clip_name, rate, unit, fmt, ext in (
     print(f"  {os.path.basename(path)}: {duration:.2f}s = pre-roll {pre['last_seconds']}s + live {live:.2f}s")
 PY
 
-grep -q 'prerecord_seconds = 10' src/buildroot/overlay/etc/equip1/equip-1.ini || fail "default INI must set prerecord_seconds"
+grep -q 'prerecord_seconds = 0' src/buildroot/overlay/etc/equip1/equip-1.ini || fail "default INI must set prerecord_seconds"
 grep -q '/api/settings/prerecord' src/equip1d/api.py || fail "REST API must expose the pre-record setting"
 grep -q 'setPrerecordSeconds' src/uis/web/composables/useEquip1State.ts || fail "web composable must expose pre-record setter"
 grep -q '>Pre-record<' src/uis/web/pages/index.vue || fail "web UI must expose the pre-record setting"

@@ -280,7 +280,7 @@ const recordingFormat = computed(() =>
 const recordingFormatOptions = ["dv", "mov", "avi"];
 const prerecordOptions = [0, 5, 10, 20, 30];
 const prerecordSeconds = computed(() => {
-  const seconds = Number(deviceSettings.value.prerecord_seconds ?? 10);
+  const seconds = Number(deviceSettings.value.prerecord_seconds ?? 0);
   return Number.isFinite(seconds) ? seconds : 10;
 });
 const prerecordClampNote = computed(() => {
