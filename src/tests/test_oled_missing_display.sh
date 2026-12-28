@@ -13,7 +13,7 @@ class GPIO:
     def __init__(self, chip, line, direction): resets.append((chip, line, direction))
     def write(self, value): resets.append(value)
 def ssd1306(serial):
-    calls.append(1)
+    calls.append("ssd1306")
     raise OSError(6, "No such device or address")
 def sh1106(serial):
     calls.append("sh1106")
@@ -35,18 +35,18 @@ sys.modules["PIL"].Image = sys.modules["PIL.Image"]
 from uis.oled.config import get_board_config
 from uis.oled.display import make_display
 d = make_display(get_board_config("rock2f"))
-assert d.device is None and calls == [1]
+assert d.device is None and calls == ["sh1106"]
 # RES# (header pin 7) is pulsed low, then held high, before the panel init.
 assert resets == [("/dev/gpiochip4", 6, "out"), False, True], resets
 d.render(lambda *a: None, {})   # inside backoff: no retry, no raise
 d.clear()
-assert calls == [1]
-# The early 4-pin I2C module is an SH1106: `[ui] oled_driver = sh1106`.
+assert calls == ["sh1106"]
+# The Firehat Rev 5 FPC panel is an SSD1306: `[ui] oled_driver = ssd1306`.
 import os, tempfile
 ini = tempfile.NamedTemporaryFile("w", suffix=".ini", delete=False)
-ini.write("[ui]\noled_driver = sh1106\n"); ini.close()
+ini.write("[ui]\noled_driver = ssd1306\n"); ini.close()
 os.environ["EQUIP1_SETTINGS_FILE"] = ini.name
 make_display(get_board_config("rock2f"))
-assert calls == [1, "sh1106"], calls
+assert calls == ["sh1106", "ssd1306"], calls
 print("ok - missing OLED does not block the UI; RES# pulsed on header pin 7")
 PY

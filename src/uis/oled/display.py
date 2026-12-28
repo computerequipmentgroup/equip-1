@@ -171,16 +171,16 @@ class OledDisplay:
         from luma.core.interface.serial import i2c
         from luma.oled import device as oled_device
 
-        # The Firehat Rev 5 FPC panel is an SSD1306; the SH1106 driver offsets
-        # 2 of its 132 columns and wraps the right edge to the left. The blue
-        # 4-pin I2C module on early units is an SH1106 and shows noise when
-        # driven as an SSD1306, so `[ui] oled_driver = sh1106` there.
+        # The blue 4-pin I2C module on early units is an SH1106 and shows noise
+        # when driven as an SSD1306. The Firehat Rev 5 FPC panel is an SSD1306;
+        # the SH1106 driver offsets 2 of its 132 columns and wraps the right
+        # edge to the left, so `[ui] oled_driver = ssd1306` there.
         from equip1d.settings import Equip1Settings
 
-        driver = (Equip1Settings().get("ui", "oled_driver", "ssd1306", env="EQUIP1_OLED_DRIVER") or "").strip().lower()
+        driver = (Equip1Settings().get("ui", "oled_driver", "sh1106", env="EQUIP1_OLED_DRIVER") or "").strip().lower()
         if driver not in {"ssd1306", "sh1106"}:
-            log(f"OLED driver {driver!r} unknown, using ssd1306", level="warning")
-            driver = "ssd1306"
+            log(f"OLED driver {driver!r} unknown, using sh1106", level="warning")
+            driver = "sh1106"
 
         self._reset_panel()
         serial = i2c(port=self.board.i2c_port, address=self.board.oled_address)
