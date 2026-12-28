@@ -15,6 +15,9 @@ class GPIO:
 def ssd1306(serial):
     calls.append(1)
     raise OSError(6, "No such device or address")
+def sh1106(serial):
+    calls.append("sh1106")
+    raise OSError(6, "No such device or address")
 class _Font:
     def getbbox(self, *a, **k): return (0, 0, 7, 16)
     def getlength(self, *a, **k): return 7
@@ -23,7 +26,7 @@ for name, attrs in {"PIL": {}, "PIL.ImageFont": {"truetype": _font, "load": _fon
                     "PIL.Image": {"new": lambda *a, **k: None},
                     "luma": {}, "luma.core": {}, "luma.core.interface": {},
                     "luma.core.interface.serial": {"i2c": lambda **kw: None},
-                    "luma.oled": {}, "luma.oled.device": {"ssd1306": ssd1306},
+                    "luma.oled": {}, "luma.oled.device": {"ssd1306": ssd1306, "sh1106": sh1106},
                     "periphery": {"GPIO": GPIO}}.items():
     if name.startswith("PIL") and name in sys.modules: continue
     mod = types.ModuleType(name); mod.__dict__.update(attrs); sys.modules[name] = mod
@@ -38,5 +41,10 @@ assert resets == [("/dev/gpiochip4", 6, "out"), False, True], resets
 d.render(lambda *a: None, {})   # inside backoff: no retry, no raise
 d.clear()
 assert calls == [1]
+# The early 4-pin I2C module is an SH1106: `[ui] oled_driver = sh1106`.
+import os
+os.environ["EQUIP1_OLED_DRIVER"] = "sh1106"
+make_display(get_board_config("rock2f"))
+assert calls == [1, "sh1106"], calls
 print("ok - missing OLED does not block the UI; RES# pulsed on header pin 7")
 PY

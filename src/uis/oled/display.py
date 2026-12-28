@@ -169,13 +169,20 @@ class OledDisplay:
 
     def _open(self) -> None:
         from luma.core.interface.serial import i2c
-        # The Firehat panel is an SSD1306 (128 columns): the SH1106 driver
-        # offsets 2 of its 132 columns and wraps the right edge to the left.
-        from luma.oled.device import ssd1306
+        from luma.oled import device as oled_device
+
+        # The Firehat Rev 5 FPC panel is an SSD1306; the SH1106 driver offsets
+        # 2 of its 132 columns and wraps the right edge to the left. The blue
+        # 4-pin I2C module on early units is an SH1106 and shows noise when
+        # driven as an SSD1306, so `[ui] oled_driver = sh1106` there.
+        driver = os.environ.get("EQUIP1_OLED_DRIVER", "ssd1306").strip().lower()
+        if driver not in {"ssd1306", "sh1106"}:
+            log(f"OLED driver {driver!r} unknown, using ssd1306", level="warning")
+            driver = "ssd1306"
 
         self._reset_panel()
         serial = i2c(port=self.board.i2c_port, address=self.board.oled_address)
-        self.device = ssd1306(serial)
+        self.device = getattr(oled_device, driver)(serial)
         self.width = self.device.width
         self.height = self.device.height
         self._failure_count = 0

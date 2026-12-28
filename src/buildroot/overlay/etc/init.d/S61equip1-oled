@@ -16,6 +16,7 @@ if [ -r /etc/equip1/settings-env.sh ]; then
     equip1_ini_default EQUIP1_BOOT_DURATION_SECONDS ui boot_duration_seconds 1.0
     equip1_ini_default EQUIP1_BOOT_HOLD_SECONDS ui boot_hold_seconds 1.1
     equip1_ini_default EQUIP1_OLED_FPS ui oled_fps 8
+    equip1_ini_default EQUIP1_OLED_DRIVER ui oled_driver ssd1306
     equip1_ini_default EQUIP1_OLED_SETTLE_DELAY ui oled_settle_delay 0
     equip1_ini_default EQUIP1_OLED_RECOVER_BASE_DELAY ui oled_recover_base_delay 1.0
     equip1_ini_default EQUIP1_OLED_RECOVER_MAX_DELAY ui oled_recover_max_delay 15.0
