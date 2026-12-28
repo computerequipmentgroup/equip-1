@@ -167,6 +167,22 @@ class OledDisplay:
         except Exception as exc:
             log(f"OLED reset line {self.board.gpiochip}:{self.board.oled_reset} unavailable: {exc}", level="warning")
 
+    def _detect_driver(self) -> str:
+        # Status byte after a 0x00 control byte, low nibble (bit 6 is display
+        # on/off): SH1106 reads 0x8, SSD1306 0x3/0x6/0x7 (bitbank2
+        # OneBitDisplay obdI2CInit). Anything else: SH1106, the early units.
+        try:
+            from smbus2 import SMBus
+
+            with SMBus(self.board.i2c_port) as bus:
+                status = bus.read_byte_data(self.board.oled_address, 0x00)
+        except Exception as exc:
+            log(f"OLED status read failed ({exc}), using sh1106", level="warning")
+            return "sh1106"
+        driver = "ssd1306" if (status & 0x0F) in {0x3, 0x6, 0x7} else "sh1106"
+        log(f"OLED status 0x{status:02x}: {driver}")
+        return driver
+
     def _open(self) -> None:
         from luma.core.interface.serial import i2c
         from luma.oled import device as oled_device
@@ -174,15 +190,14 @@ class OledDisplay:
         # The blue 4-pin I2C module on early units is an SH1106 and shows noise
         # when driven as an SSD1306. The Firehat Rev 5 FPC panel is an SSD1306;
         # the SH1106 driver offsets 2 of its 132 columns and wraps the right
-        # edge to the left, so `[ui] oled_driver = ssd1306` there.
+        # edge to the left. `auto` tells them apart by the status register;
+        # `[ui] oled_driver = ssd1306|sh1106` overrides it.
         from equip1d.settings import Equip1Settings
 
-        driver = (Equip1Settings().get("ui", "oled_driver", "sh1106", env="EQUIP1_OLED_DRIVER") or "").strip().lower()
-        if driver not in {"ssd1306", "sh1106"}:
-            log(f"OLED driver {driver!r} unknown, using sh1106", level="warning")
-            driver = "sh1106"
-
+        driver = (Equip1Settings().get("ui", "oled_driver", "auto", env="EQUIP1_OLED_DRIVER") or "").strip().lower()
         self._reset_panel()
+        if driver not in {"ssd1306", "sh1106"}:
+            driver = self._detect_driver()
         serial = i2c(port=self.board.i2c_port, address=self.board.oled_address)
         self.device = getattr(oled_device, driver)(serial)
         self.width = self.device.width

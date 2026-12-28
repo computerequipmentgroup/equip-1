@@ -18,6 +18,12 @@ def ssd1306(serial):
 def sh1106(serial):
     calls.append("sh1106")
     raise OSError(6, "No such device or address")
+status = [0x48]  # SH1106, display off
+class SMBus:
+    def __init__(self, port): pass
+    def __enter__(self): return self
+    def __exit__(self, *a): pass
+    def read_byte_data(self, addr, reg): return status[0]
 class _Font:
     def getbbox(self, *a, **k): return (0, 0, 7, 16)
     def getlength(self, *a, **k): return 7
@@ -27,7 +33,7 @@ for name, attrs in {"PIL": {}, "PIL.ImageFont": {"truetype": _font, "load": _fon
                     "luma": {}, "luma.core": {}, "luma.core.interface": {},
                     "luma.core.interface.serial": {"i2c": lambda **kw: None},
                     "luma.oled": {}, "luma.oled.device": {"ssd1306": ssd1306, "sh1106": sh1106},
-                    "periphery": {"GPIO": GPIO}}.items():
+                    "periphery": {"GPIO": GPIO}, "smbus2": {"SMBus": SMBus}}.items():
     if name.startswith("PIL") and name in sys.modules: continue
     mod = types.ModuleType(name); mod.__dict__.update(attrs); sys.modules[name] = mod
 sys.modules["PIL"].ImageFont = sys.modules["PIL.ImageFont"]
@@ -41,12 +47,16 @@ assert resets == [("/dev/gpiochip4", 6, "out"), False, True], resets
 d.render(lambda *a: None, {})   # inside backoff: no retry, no raise
 d.clear()
 assert calls == ["sh1106"]
-# The Firehat Rev 5 FPC panel is an SSD1306: `[ui] oled_driver = ssd1306`.
-import os, tempfile
-ini = tempfile.NamedTemporaryFile("w", suffix=".ini", delete=False)
-ini.write("[ui]\noled_driver = ssd1306\n"); ini.close()
-os.environ["EQUIP1_SETTINGS_FILE"] = ini.name
+# auto: the Firehat Rev 5 FPC panel is an SSD1306 (status low nibble 0x6).
+status[0] = 0x46
 make_display(get_board_config("rock2f"))
 assert calls == ["sh1106", "ssd1306"], calls
+# An explicit `[ui] oled_driver` skips the detection.
+import os, tempfile
+ini = tempfile.NamedTemporaryFile("w", suffix=".ini", delete=False)
+ini.write("[ui]\noled_driver = sh1106\n"); ini.close()
+os.environ["EQUIP1_SETTINGS_FILE"] = ini.name
+make_display(get_board_config("rock2f"))
+assert calls == ["sh1106", "ssd1306", "sh1106"], calls
 print("ok - missing OLED does not block the UI; RES# pulsed on header pin 7")
 PY
