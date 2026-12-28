@@ -42,8 +42,10 @@ d.render(lambda *a: None, {})   # inside backoff: no retry, no raise
 d.clear()
 assert calls == [1]
 # The early 4-pin I2C module is an SH1106: `[ui] oled_driver = sh1106`.
-import os
-os.environ["EQUIP1_OLED_DRIVER"] = "sh1106"
+import os, tempfile
+ini = tempfile.NamedTemporaryFile("w", suffix=".ini", delete=False)
+ini.write("[ui]\noled_driver = sh1106\n"); ini.close()
+os.environ["EQUIP1_SETTINGS_FILE"] = ini.name
 make_display(get_board_config("rock2f"))
 assert calls == [1, "sh1106"], calls
 print("ok - missing OLED does not block the UI; RES# pulsed on header pin 7")
