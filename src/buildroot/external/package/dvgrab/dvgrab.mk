@@ -4,7 +4,7 @@
 # computerequipmentgroup/dvgrab, our fork of rpster/dvgrab (3.7.0), which adds
 # DVCPRO50/DVCPRO HD capture via raw isochronous receive and the HDV fixes for
 # firewire-core. Pinned to a commit; bump DVGRAB_VERSION to update.
-DVGRAB_VERSION = fe07db3dabb0ee0ced5722e4c943c4c24a9c9015
+DVGRAB_VERSION = 8d597fadd8e339bf705ffc8b87e54232b7f80fa8
 DVGRAB_SITE = https://github.com/computerequipmentgroup/dvgrab.git
 DVGRAB_SITE_METHOD = git
 DVGRAB_LICENSE = GPL-2.0+
